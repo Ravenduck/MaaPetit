@@ -6,6 +6,7 @@ import re
 import time as _wall_time
 from typing import Iterable, Sequence
 
+from daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
 from diagnostics import FailureEvidence
 from game_keys import DEFAULTS, GameKeys, parse_key
 from game_view import DisplayProfile, GameViewport, REFERENCE_VIEWPORT, display_profile, require_game_frame
@@ -245,15 +246,15 @@ class Runtime:
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
         if succeeded and post_delay > 0:
-            self.sleep(post_delay)
+            self.sleep(post_action_delay(post_delay))
         return succeeded
 
     def click_box(self, box: Sequence[int], *, post_delay: float = 0.45) -> bool:
         norm = _normalize_box(box)
         if norm is None:
             return False
-        x, y, w, h = norm
-        return self.click(x + w // 2, y + h // 2, post_delay=post_delay)
+        point = point_in_box(norm)
+        return point is not None and self.click(*point, post_delay=post_delay)
 
     def swipe(
         self,
@@ -270,12 +271,13 @@ class Runtime:
         viewport = self._input_viewport()
         sx1, sy1 = viewport.to_capture(x1, y1)
         sx2, sy2 = viewport.to_capture(x2, y2)
+        duration_ms = swipe_duration_ms(duration_ms)
         if self._use_background_input():
             succeeded = bool(
                 self._foreground_input().swipe_window_pos(
                     (sx1, sy1),
                     (sx2, sy2),
-                    duration_ms=max(80, int(duration_ms)),
+                    duration_ms=duration_ms,
                     end_hold_ms=max(0, int(end_hold_ms)),
                     ref_size=viewport.frame_size,
                 )
@@ -292,7 +294,7 @@ class Runtime:
                     self.controller,
                     (sx1, sy1),
                     (sx2, sy2),
-                    duration_ms=max(80, int(duration_ms)),
+                    duration_ms=duration_ms,
                     end_hold_ms=max(0, int(end_hold_ms)),
                     stopped=lambda: self.stopped,
                     ready=(adapter.foreground if adapter is not None else None),
@@ -300,7 +302,7 @@ class Runtime:
                 )
             )
         if succeeded and post_delay > 0:
-            self.sleep(post_delay)
+            self.sleep(post_action_delay(post_delay))
         return succeeded
 
     def scroll(
@@ -350,7 +352,7 @@ class Runtime:
                 )
             )
         if succeeded and post_delay > 0:
-            self.sleep(post_delay)
+            self.sleep(post_action_delay(post_delay))
         return succeeded
 
     def press_key(
@@ -387,7 +389,7 @@ class Runtime:
             else:
                 succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
         if succeeded and post_delay > 0:
-            self.sleep(post_delay)
+            self.sleep(post_action_delay(post_delay))
         return succeeded
 
     def hold_key(self, target: str, seconds: float) -> bool:

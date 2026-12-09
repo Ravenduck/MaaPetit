@@ -25,6 +25,7 @@ import cv2
 import numpy as np
 
 from client_config import node_action_params
+from daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
 from daily.runtime import RESOURCE, Runtime
 from game_view import DisplayProfile, GameFrameSizeError, require_game_frame, scale_bottom_anchored_roi
 from navigation.controller import ForegroundInput, scroll_controller, swipe_controller
@@ -1190,8 +1191,8 @@ class Exploration(Runtime):
         return adapter.click_window_key(binding.code, self._assist_pause, seconds=0.06)
 
     def _click_choice(self, adapter: ForegroundInput, box: tuple[int, int, int, int], foreground: bool) -> bool:
-        x, y, w, h = box
-        return self._click_point(adapter, (x + w // 2, y + h // 2), foreground)
+        point = point_in_box(box)
+        return point is not None and self._click_point(adapter, point, foreground)
 
     def _click_point(
         self, adapter: ForegroundInput, point: tuple[int, int], foreground: bool, *, seconds: float = 0.05,
@@ -1301,7 +1302,7 @@ class Exploration(Runtime):
             return False
         ok = self._click_point(adapter, (x, y), True)
         if ok and post_delay > 0:
-            self._assist_pause(post_delay)
+            self._assist_pause(post_action_delay(post_delay))
         return ok
 
     def _assist_swipe(
@@ -1323,7 +1324,7 @@ class Exploration(Runtime):
             self.controller,
             viewport.to_capture(x1, y1),
             viewport.to_capture(x2, y2),
-            duration_ms=max(80, int(duration_ms)),
+            duration_ms=swipe_duration_ms(duration_ms),
             end_hold_ms=max(0, int(end_hold_ms)),
             stopped=lambda: self.stopped,
             ready=adapter.foreground,
@@ -1331,7 +1332,7 @@ class Exploration(Runtime):
             release_fallback=lambda: adapter.force_release_mouse(0),
         )
         if ok and post_delay > 0:
-            self._assist_pause(post_delay)
+            self._assist_pause(post_action_delay(post_delay))
         return ok
 
     def _assist_scroll(
@@ -1358,7 +1359,7 @@ class Exploration(Runtime):
             sleep_fn=self._assist_pause,
         )
         if ok and post_delay > 0:
-            self._assist_pause(post_delay)
+            self._assist_pause(post_action_delay(post_delay))
         return ok
 
     def _trigger_pickup(self, adapter: ForegroundInput, foreground: bool) -> bool:
