@@ -474,15 +474,4 @@ class AutoCookAction(CustomAction):
             max_quality=max_quality,
         )
 
-        from telemetry import record_task_metrics
-
-        record_task_metrics(
-            rounds=result.rounds,
-            stop_reason=result.stop_reason,
-            hq_cancels=result.hq_cancels,
-            hq_confirms=result.hq_confirms,
-            esc_presses=result.esc_presses,
-            max_rounds=max_rounds,
-            max_quality=max_quality,
-        )
         return result.succeeded

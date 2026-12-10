@@ -1667,7 +1667,6 @@ class Exploration(Runtime):
         cooking_clicks = 0
         footprints_claims = 0
         encyclopedia_claims = 0
-        assist_started = wall_time.monotonic()
         eat_stall_streak = 0
         last_eat_at = 0.0
         eat_confirmed_at = 0.0
@@ -1819,7 +1818,6 @@ class Exploration(Runtime):
                                 f"检测到阿莱舞台「节奏挑战」（{b_hit.phase}），开始第 {rhythm_runs} 场自动接管。",
                                 detail=True,
                             )
-                            rhythm_t0 = wall_time.monotonic()
                             result = run_rhythm_session(
                                 adapter,
                                 self.controller,
@@ -1833,24 +1831,6 @@ class Exploration(Runtime):
                                 initial_ts=frame_ts,
                                 log_fn=lambda msg: self.log(msg, detail=True),
                             )
-                            rhythm_dur = round(max(0.0, wall_time.monotonic() - rhythm_t0), 1)
-                            try:
-                                from telemetry import emit_event, get_perf_summary
-
-                                perf = get_perf_summary()
-                                r_payload = {
-                                    "outcome": str(result.outcome),
-                                    "rounds": int(result.rounds),
-                                    "notes_played": int(result.notes_played),
-                                    "avg_bar_sec": round(float(result.avg_bar_sec), 3),
-                                    "duration_s": rhythm_dur,
-                                }
-                                if "capture_ms_p50" in perf:
-                                    r_payload["capture_ms_p50"] = perf["capture_ms_p50"]
-                                    r_payload["capture_ms_p95"] = perf["capture_ms_p95"]
-                                emit_event("rhythm_session", r_payload)
-                            except Exception:
-                                pass
                             bar_note = f"，平均小节 {result.avg_bar_sec:.2f}s" if result.avg_bar_sec > 0 else ""
                             self.log(
                                 f"自动节奏挑战第 {rhythm_runs} 场结束（状态：{result.outcome}，完成 {result.rounds} 轮，按键 {result.notes_played} 次{bar_note}）。"
@@ -2619,36 +2599,6 @@ class Exploration(Runtime):
                     )
                 except Exception:
                     pass
-            try:
-                from telemetry import emit_event, record_task_metrics
-
-                assist_dur = round(max(0.0, wall_time.monotonic() - assist_started), 1)
-                assist_counts = {
-                    "advances": advances,
-                    "choice_blocks": choice_blocks,
-                    "pickups": pickups,
-                    "reels": reels,
-                    "eats": eats,
-                    "jumps": jumps,
-                    "catches": catches,
-                    "bugs": bugs,
-                    "cooking_clicks": cooking_clicks,
-                    "rhythm_runs": rhythm_runs,
-                    "footprints_claims": footprints_claims,
-                    "encyclopedia_claims": encyclopedia_claims,
-                }
-                record_task_metrics(**assist_counts)
-                if assist_dur >= 10.0:
-                    emit_event(
-                        "assist_summary",
-                        {
-                            "duration_s": assist_dur,
-                            "enabled": sorted(intervals.keys()),
-                            **assist_counts,
-                        },
-                    )
-            except Exception:
-                pass
             try:
                 adapter.release()
             except Exception:

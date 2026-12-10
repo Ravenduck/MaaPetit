@@ -8,7 +8,6 @@ import {
 } from '@/services/credentialService';
 import { maaService } from '@/services/maaService';
 import { isTaskAvailable } from '@/utils/developerTasks';
-import { isTelemetryBlockedByBuild, setTelemetryEnabled } from '@/services/telemetryService';
 import {
   type AccentColor,
   applyTheme,
@@ -413,10 +412,6 @@ export const useAppStore = create<AppState>()(
     logRetentionConfigured: false,
     lastLogCleanupAt: 0,
     lastCacheCleanupAt: 0,
-    helpImproveSoftware: true,
-    helpImproveRouteTelemetry: true,
-    helpImproveCoastalSamples: true,
-    helpImproveBlessingStats: true,
     customAccents: [],
     setTheme: (theme) => {
       set({ theme });
@@ -472,29 +467,6 @@ export const useAppStore = create<AppState>()(
     },
     setLastLogCleanupAt: (timestamp) => set({ lastLogCleanupAt: timestamp }),
     setLastCacheCleanupAt: (timestamp) => set({ lastCacheCleanupAt: timestamp }),
-    setHelpImproveSoftware: (enabled) => {
-      // 调试 / 开发版本强制关闭，忽略开启请求
-      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      const next = blocked ? false : enabled;
-      const routeNext = blocked ? false : get().helpImproveRouteTelemetry;
-      set({ helpImproveSoftware: next });
-      void setTelemetryEnabled(next, routeNext);
-    },
-    setHelpImproveRouteTelemetry: (enabled) => {
-      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      const next = blocked ? false : enabled;
-      const diagNext = blocked ? false : get().helpImproveSoftware;
-      set({ helpImproveRouteTelemetry: next });
-      void setTelemetryEnabled(diagNext, next);
-    },
-    setHelpImproveCoastalSamples: (enabled) => {
-      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      set({ helpImproveCoastalSamples: blocked ? false : enabled });
-    },
-    setHelpImproveBlessingStats: (enabled) => {
-      const blocked = isTelemetryBlockedByBuild(get().projectInterface);
-      set({ helpImproveBlessingStats: blocked ? false : enabled });
-    },
     addCustomAccent: (accent) => {
       set((state) => ({
         customAccents: [...state.customAccents, accent],
@@ -1571,22 +1543,6 @@ export const useAppStore = create<AppState>()(
         ),
         lastLogCleanupAt: config.settings.lastLogCleanupAt ?? 0,
         lastCacheCleanupAt: config.settings.lastCacheCleanupAt ?? 0,
-        // 默认开启；调试 / 开发版本强制关闭
-        helpImproveSoftware: isTelemetryBlockedByBuild(get().projectInterface)
-          ? false
-          : (config.settings.helpImproveSoftware ?? true),
-        helpImproveRouteTelemetry: isTelemetryBlockedByBuild(get().projectInterface)
-          ? false
-          : (config.settings.helpImproveRouteTelemetry ?? true),
-        helpImproveCoastalSamples: isTelemetryBlockedByBuild(get().projectInterface)
-          ? false
-          : (config.settings.helpImproveCoastalSamples ?? true),
-        helpImproveBlessingStats: isTelemetryBlockedByBuild(get().projectInterface)
-          ? false
-          : (config.settings.helpImproveBlessingStats ??
-            (config.globalOptionValues?.CollectionStats?.type === 'switch'
-              ? config.globalOptionValues.CollectionStats.value
-              : true)),
         customAccents: effectiveCustomAccents,
         selectedController,
         selectedResource,
@@ -2710,10 +2666,6 @@ function generateConfig(): MxuConfig {
           logRetentionConfigured: state.logRetentionConfigured,
           lastLogCleanupAt: state.lastLogCleanupAt,
           lastCacheCleanupAt: state.lastCacheCleanupAt,
-          helpImproveSoftware: state.helpImproveSoftware,
-          helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
-          helpImproveCoastalSamples: state.helpImproveCoastalSamples,
-          helpImproveBlessingStats: state.helpImproveBlessingStats,
           windowSize: bl?.windowSize ?? state.windowSize,
           windowPosition: bl?.windowPosition ?? state.windowPosition,
           showOptionPreview: bl?.showOptionPreview ?? state.showOptionPreview,
@@ -2861,10 +2813,6 @@ useAppStore.subscribe(
       logRetentionConfigured: state.logRetentionConfigured,
       lastLogCleanupAt: state.lastLogCleanupAt,
       lastCacheCleanupAt: state.lastCacheCleanupAt,
-      helpImproveSoftware: state.helpImproveSoftware,
-      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
-      helpImproveCoastalSamples: state.helpImproveCoastalSamples,
-      helpImproveBlessingStats: state.helpImproveBlessingStats,
       mirrorChyanSettings: state.mirrorChyanSettings,
       proxySettings: state.proxySettings,
       welcomeShownHash: state.welcomeShownHash,

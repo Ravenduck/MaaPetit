@@ -35,37 +35,6 @@ export interface ProjectInterface {
   preset?: PresetItem[];
   /** v2.7.0: Controller 启动前执行的预任务声明 */
   pretask?: PretaskItem | PretaskItem[];
-  /** v2.9.0: 匿名遥测（数据埋点）配置容器 */
-  telemetry?: TelemetryConfig;
-}
-
-/**
- * v2.9.0: 匿名遥测（数据埋点）配置容器。
- * 作为遥测配置的统一容器，当前提供 `sentry` 子字段，未来可扩展其他平台。
- */
-export interface TelemetryConfig {
-  /** 基于 Sentry 的遥测配置 */
-  sentry?: SentryTelemetryConfig;
-}
-
-/** v2.9.0: 基于 Sentry 的遥测配置。 */
-export interface SentryTelemetryConfig {
-  /** Sentry 项目的 DSN。必填；缺省或为空字符串时不启用 Sentry 遥测。 */
-  dsn: string;
-  /** 是否启用性能 / 事务上报（任务生命周期）。可选，默认 true。 */
-  tracing?: boolean;
-  /** 事务采样率，取值 0~1。可选，默认 1.0。 */
-  traces_sample_rate?: number;
-  /** 节点 Span 按运行采样，取值 0~1。任务级 Span 不受影响。可选，默认 1.0。 */
-  node_trace_sample_rate?: number;
-  /** 失败附件独立采样率，取值 0~1。Error Event 本身不受影响。可选，默认 1.0。 */
-  failure_attachments_sample_rate?: number;
-  /** 可选：失败诊断截图包独立上传端点（HTTPS，以 /upload 结尾）。 */
-  failure_upload_endpoint?: string;
-  /** 可选：海岸与天气匿名视觉采样上传端点（HTTPS）。 */
-  coastal_sample_endpoint?: string;
-  /** 环境标签（如 production、beta）。可选，缺省由 Client 决定。 */
-  environment?: string;
 }
 
 /**
@@ -280,7 +249,7 @@ export interface InputItem {
   input_type?: 'text' | 'file' | 'time' | 'key';
   /** MXU 扩展：输入框占位提示文本（i18n key） */
   placeholder?: string;
-  /** MXU 扩展：密码字段；启用后 UI 掩码显示，配置加密存储，日志/遥测脱敏 */
+  /** MXU 扩展：密码字段；启用后 UI 掩码显示，配置加密存储，日志脱敏 */
   password?: boolean;
 }
 
@@ -486,14 +455,9 @@ export interface PresetItem {
 export type FocusDisplayChannel = 'log' | 'toast' | 'notification' | 'dialog' | 'modal';
 
 export interface FocusTemplateObject {
-  /** 展示内容；缺省时该消息不展示，仅用于配置 trace */
+  /** 展示内容；缺省时该消息不展示 */
   content?: string;
   display?: FocusDisplayChannel | FocusDisplayChannel[];
-  /**
-   * v2.9.1: 是否把本次节点结果上传到遥测平台。
-   * 缺省时仅 `Node.PipelineNode.Failed` 视为 true，其余消息视为 false。
-   */
-  trace?: boolean;
 }
 
 export type FocusTemplate = string | FocusTemplateObject;

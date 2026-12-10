@@ -192,7 +192,7 @@ pub fn is_workstation_locked() -> bool {
     }
 }
 
-/// 退出或重启前的统一收尾：清理 Agent 子进程、释放 Web 服务器监听端口、关闭鼠标守护并刷新遥测。
+/// 退出或重启前的统一收尾：清理 Agent 子进程、释放 Web 服务器监听端口、关闭鼠标守护。
 ///
 /// 各子步骤均幂等，可安全在 `restart_app`、`restart_as_admin` 与 `RunEvent::Exit` 中重复调用。
 pub fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
@@ -201,7 +201,6 @@ pub fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
     }
     crate::web_server::shutdown_web_server();
     crate::mouse_guard::shutdown_server();
-    super::telemetry::on_app_exit();
 }
 
 /// 优雅重启应用：先清理 Agent 子进程并等待 Web 服务器关闭监听套接字，再拉起新进程。

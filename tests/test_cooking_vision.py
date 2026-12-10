@@ -625,7 +625,6 @@ class TestCookingVision(unittest.TestCase):
             patch("action.cooking.Runtime", return_value=SimpleNamespace()),
             patch("action.cooking.CookingVision", return_value=self.vision),
             patch("action.cooking.run_auto_cook_loop", side_effect=_fake_loop),
-            patch("telemetry.record_task_metrics"),
         ):
             ok = AutoCookAction.run.__wrapped__(action, SimpleNamespace(), argv)
         self.assertTrue(ok)

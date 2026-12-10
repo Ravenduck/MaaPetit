@@ -97,16 +97,6 @@ MaaPetit 仅声明一个名为 `petit_windows` 的 Win32 控制器：
 
 在 `ai/mcp_server.py` 中，`HIDDEN_GROUPS` 固定为 `{"developer", "developer_zhaoxi", "developer_xinghai"}`。任何 `group` 命中该集合的任务都不会出现在 MCP 的 `list_tasks`、`get_task_options` 与 `add_task` 中，防止外部 AI 误开启需要人工布置场景的调试或采图任务。
 
-### 遥测端点配置（`telemetry`）
-
-`telemetry.sentry` 声明正式发行版的崩溃与诊断上报参数：
-
-- `dsn`：Sentry 采集地址。
-- `environment`：`"production"`（前端在 `import.meta.env.DEV` 或调试构建下会直接阻断遥测初始化）。
-- `tracing`：`true`，`traces_sample_rate: 1.0`，`node_trace_sample_rate: 0.1`，`failure_attachments_sample_rate: 1.0`。
-- `failure_upload_endpoint`：失败现场诊断包上传地址。
-- `coastal_sample_endpoint`：海岸巡逻困难帧（已预先遮黑右下角 UID）上传地址。
-
 ## 任务与预任务全表
 
 ### 预任务（`pretask`）

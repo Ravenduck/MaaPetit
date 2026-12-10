@@ -57,7 +57,7 @@
 
 - [ ] **👁️ 纯视觉与外部输入 / Pure Vision & Input**：仅基于画面视觉识别与外部键鼠模拟，无进程内存读写、注入或网络封包篡改；无自动付费/抽卡/登出操作。
 - [ ] **🔒 隐私、密钥与仓库卫生 / Privacy, Secrets & Hygiene**：未提交任何 Token（如 GitHub Token / Webhook URL）、密钥、真实玩家 UID、个人绝对路径、未脱敏截图、运行期产物（`.build/`、`artifacts/`、`config/`、`logs/`、`debug/`）或个人本地 AI 辅助文件（`AGENTS*.md`、`CLAUDE*.md`、`.cursor/` 等）。
-- [ ] **🧩 配置兼容与最小改动 / Compatibility & Minimal Diff**：未重命名既有 `tasks/*.json` / `options/*.json` 公开 `name`（避免老用户 `config/mxu-MaaPetit.json` 失效）；未对无关文件批量格式化，未破坏既有诊断脱敏与遥测边界。
+- [ ] **🧩 配置兼容与最小改动 / Compatibility & Minimal Diff**：未重命名既有 `tasks/*.json` / `options/*.json` 公开 `name`（避免老用户 `config/mxu-MaaPetit.json` 失效）；未对无关文件批量格式化，未破坏既有本地诊断脱敏规则。
 - [ ] **🔢 版本号与锁文件同步 / Version & Lockfile Sync**：日常 PR 未手动修改 `interface.json` 或 `client/` 版本号（由 `Build Windows x64` 自动递增）；如调整 Python 依赖或 OCR 模型，已同步更新三锁（`build/runtime.lock.json` + `requirements.txt` + `requirements.lock` / `build/resource-models.lock.json`）。
 - [ ] **🌐 双语与文档同步 / Bilingual Parity**：新增/修改任务 `$` 文案已同步 `resource/i18n/zh_cn.json` 与 `en_us.json`；前端文案已同步 `client/src/i18n/locales/`；文档已同步 `docs/zh-cn/`、`docs/en-us/` 及 `docs/nav.json`。
 - [ ] **📄 编码与换行 / Encoding & EOL**：文本文件均为 **UTF-8 无 BOM**，保持既有文件换行约定（如 `.github/` 使用 LF、`CHANGELOG.md` 保持 CRLF）。

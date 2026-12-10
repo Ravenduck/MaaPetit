@@ -13,9 +13,9 @@ MaaPetit runs as a single desktop process (`MaaPetit.exe`, built from the Tauri 
                          v                              v
 +-------------------------------------------------------------------------+
 |  Tauri 2 Rust Host (client/src-tauri, binary: mxu)                      |
-|  - commands/* (26 modules)     - Axum Web Server + /ws broadcast        |
+|  - commands/*     - Axum Web Server + /ws broadcast        |
 |  - WH_MOUSE_LL mouse_guard     - HDR WGC FP16 + D3D11 CS Tonemap Proxy  |
-|  - Incremental updater & multi-mirror speed switcher  - Sentry (no PII) |
+|  - Incremental updater & multi-mirror speed switcher |
 +------------------------------------+------------------------------------+
                                      | C FFI + ControllerBound RAII
                                      v
@@ -53,7 +53,7 @@ The frontend uses React 19, Vite, and Zustand stores, sharing the same bundle be
 
 The Rust backend coordinates native OS hooks, MaaFramework FFI lifetimes, remote control, and updates:
 
-- **`src/commands/` (26 modules)**: Tauri command handlers covering MaaFramework lifecycle (`maa_core.rs`, `maa_agent.rs`), fishing harvest aggregation (`fishing_stats.rs`), update mirror probing and delta patching (`update.rs`, `update_mirrors.rs`), diagnostic bundles (`task_diagnostics.rs`, `diagnostic_upload.rs`), and telemetry (`telemetry.rs`).
+- **`src/commands/`**: Tauri command handlers covering MaaFramework lifecycle (`maa_core.rs`, `maa_agent.rs`), fishing harvest aggregation (`fishing_stats.rs`), update mirror probing and delta patching (`update.rs`, `update_mirrors.rs`), and local diagnostic exports (`file_ops.rs`).
 - **`src/mouse_guard.rs`**: hosts a low-level Windows mouse hook (`WH_MOUSE_LL`) controlled over named shared memory (`"MPMG"`, magic `0x4D50_4D47`) so background synthetic clicks are never deflected by physical mouse movement.
 - **`src/webview2/`**: detects missing Microsoft Edge WebView2 runtimes on clean Windows installations (`detection.rs`, `dialog.rs`, `install.rs`) and guides bootstrap installation.
 
@@ -71,7 +71,7 @@ Standard 8-bit window capture blows out highlights and shifts UI template colors
 | `ffi.rs` | Raw C ABI declarations for MaaFramework custom controller callbacks and buffer setters |
 | `managed.rs` | `ManagedController`, `BoundTasker`, and `BoundAgentClient` (`ControllerBound` RAII wrappers) enforcing strict teardown order so native callbacks never outlive the proxy |
 
-`hdrCaptureMode` (`auto` by default, `force`, or `off`) is desktop-only (`isTauri()`); switching between `off` and `auto`/`force` requires reconnecting, whereas `hdrBrightness` (`50%` to `150%`, step `5%`) updates an atomic multiplier live without reconnecting. On the Python side, `coastal_samples.py`, `telemetry.py`, and `fishing_vision.py` recognize `custom+hwnd` controller metadata and exempt Windows Graphics Capture border pixels properly.
+`hdrCaptureMode` (`auto` by default, `force`, or `off`) is desktop-only (`isTauri()`); switching between `off` and `auto`/`force` requires reconnecting, whereas `hdrBrightness` (`50%` to `150%`, step `5%`) updates an atomic multiplier live without reconnecting. On the Python side, `fishing_vision.py` recognizes `custom+hwnd` controller metadata and exempt Windows Graphics Capture border pixels properly.
 
 ### Axum Web Server (`src/web_server.rs`, `src/ws_broadcast.rs`)
 
@@ -84,7 +84,7 @@ Standard 8-bit window capture blows out highlights and shifts UI template colors
 
 ### Execution Guards & Cooperative Control
 
-- **`agent/registration.py`**: `@agent_action(name, stop_on_failure=...)` and `@agent_recognition(name)` wrap every callback in `action_profile`, `message_scope`, `telemetry_scope`, and `task_session`. Unhandled Python exceptions are caught, logged with `FailureEvidence` snapshots, reported to the UI via `MaaPetit_Daily_Message`, and converted to `False` so `ctypes` boolean callbacks never return undefined values. `local_registration(resource)` rebinds fresh handler instances with completion `Event` guards when the startup coordinator runs a local MaaFramework session.
+- **`agent/registration.py`**: `@agent_action(name, stop_on_failure=...)` and `@agent_recognition(name)` wrap every callback in `action_profile`, `message_scope`, and `task_session`. Unhandled Python exceptions are caught, logged with `FailureEvidence` snapshots, reported to the UI via `MaaPetit_Daily_Message`, and converted to `False` so `ctypes` boolean callbacks never return undefined values. `local_registration(resource)` rebinds fresh handler instances with completion `Event` guards when the startup coordinator runs a local MaaFramework session.
 - **`agent/task_control.py`**: `ForegroundSession` implements cooperative foreground monitoring based on `MaaPetit_FocusLost` (`pause`, `return`, or `background`), caches a single `context.tasker.controller` proxy per root scope, subtracts `paused_seconds` from active deadlines, and runs `validate_frame()` against `GameDisplayProfile` (`Windowed16x9` or `Fullscreen16x10`) before permitting clicks. Pause transitions are lock-protected, and `active_seconds()` exposes a non-blocking active-time snapshot (monotonic time minus settled and in-flight pauses) for the standalone Spot/Coastal/Bazaar fishing-stat `duration_secs` (the resident assist keeps the plain monotonic clock), safe for nested callbacks and cross-thread use.
 - **`agent/mouse_guard.py`**: pairs with Rust's `WH_MOUSE_LL` hook during `background` cursor borrows (`450 ms` renewable lease). It waits until physical mouse buttons and cursor motion are idle, blocks physical hand motion from shifting the target click, accumulates physical `(accum_dx, accum_dy)` deltas in shared memory, and restores the cursor to `saved + delta` (clamped to the virtual desktop).
 
@@ -108,12 +108,6 @@ Rather than shipping a separate `onnxruntime` Python wheel, `ort_ctypes.py` bind
   - `fish_rarity.py` and `fishing_vision.py`: combines `fish_det.onnx` shadow detection with `recognize_catch_info()`, matching dialogue bubbles against `ALL_KNOWN_FISH_NAMES` (including 42 `EXTRA_FISH_NAMES`) to record first-time catches and radiant individuals (`fishing_stats.py` + `FishingReportPanel.tsx`).
   - `food_vision.py`: verifies an unobstructed main HUD before pressing `Z` to consume stamina food so popups or transitions do not swallow keystrokes.
 
-## Telemetry & Privacy Boundaries
+## Local diagnostics
 
-Telemetry endpoints are declared in `interface.json` (`telemetry.sentry`), subject to five strict code-level boundaries:
-
-1. **Blocked in dev/debug builds**: `telemetryService.ts` (`isTelemetryBlockedByBuild()`) disables reporting whenever `import.meta.env.DEV` is true or the build is non-production.
-2. **No default PII**: Rust initializes Sentry (`commands/telemetry.rs`) with `send_default_pii(false)` and identifies installations solely by a one-way hashed anonymous `MACHINE_ID`.
-3. **Four user opt-out switches**: users can toggle `helpImproveSoftware`, `helpImproveRouteTelemetry`, `helpImproveCoastalSamples`, and `helpImproveBlessingStats` independently in settings.
-4. **Free-text redaction**: `summarizeInputValue()` in `telemetryService.ts` collapses every free-text input (`StartGameProgram`, `Redeem_Codes`, `Nav_CustomNpc`, pickup/dialogue keywords, webhook URLs) to `'filled'` or `'empty'`, never transmitting raw strings or local paths.
-5. **Mandatory UID masking on images**: `agent/coastal_samples.py` passes frames through `diagnostics.diagnostic_image(frame, full_frame=True)` to black out the bottom-right player UID rectangle before JPEG encoding and upload.
+The Agent saves failure evidence locally. Users can export logs and UID-masked screenshots from Settings → Debug.

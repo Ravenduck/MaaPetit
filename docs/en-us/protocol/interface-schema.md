@@ -7,7 +7,7 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 
 ## Root `interface.json` Structure
 
-`interface.json` declares global metadata, controller bindings, resource bundles, the Python Agent process command, task groups, telemetry endpoints, and the `import` merge list.
+`interface.json` declares global metadata, controller bindings, resource bundles, the Python Agent process command, task groups, and the `import` merge list.
 
 | Field | Type | Value in `interface.json` | Purpose |
 | --- | --- | --- | --- |
@@ -26,7 +26,6 @@ MaaPetit implements the MaaFramework ProjectInterface v2 contract split across a
 | `resource` | `object[]` | `[default]` | Points MaaFramework at `./resource` for `petit_windows` |
 | `agent` | `object` | `child_exec`, `child_args` | Spawns `./python/python.exe -u ./agent/main.py <socket_id>` |
 | `group` | `object[]` | 5 task groups | UI grouping metadata (`routine`, `game_control`, `periodic`, `daily`, `developer`) |
-| `telemetry` | `object` | `sentry` config | Production crash/trace DSN and diagnostic upload endpoints |
 | `import` | `string[]` | 10 relative paths | Ordered list of `options/*.json` and `tasks/*.json` fragments |
 | `task` | `object[]` | `[]` | Empty in root manifest; populated from `import` files |
 

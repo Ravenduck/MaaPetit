@@ -453,22 +453,6 @@ export default {
       '每次手动打开程序时，也自动执行上方选定的配置（关闭则仅在开机自启动时触发）',
     confirmBeforeDelete: '删除操作需要二次确认',
     confirmBeforeDeleteHint: '删除任务、清空列表等危险操作会先弹出确认对话框',
-    helpImproveSoftware: '帮助改进软件',
-    helpImproveSoftwareHint:
-      '向 Sentry 发送崩溃、任务统计及失败任务的相关日志与错误截图，帮助排查问题。日志和截图可能包含游戏账号信息，可随时关闭。',
-    helpImproveDiagnostics: '错误与运行诊断',
-    helpImproveDiagnosticsHint:
-      '向 Sentry 发送崩溃、任务统计及失败任务的相关日志与错误截图（自动遮罩右下角 UID），帮助排查问题。',
-    helpImproveRouteTelemetry: '路线与坐标调优',
-    helpImproveRouteTelemetryHint:
-      '上报跑图路线各航点的到达偏移、脱困与采集交互统计，用于分析易卡点位并持续微调坐标。',
-    helpImproveCoastalSamples: '海岸与天气视觉采样',
-    helpImproveCoastalSamplesHint:
-      '在海岸巡航钓鱼期间低频上传已遮罩右下角 UID 的海岸与天气截图（每台设备每日最多 5 张），用于持续优化不同天气、昼夜与鱼影的识别。',
-    helpImproveBlessingStats: '祝福闪光统计',
-    helpImproveBlessingStatsHint:
-      '匿名上报满级颜色次数和刷噗灵产出，帮助确认彩色概率与优化推荐策略，不含 UID 或设备信息。',
-    helpImproveSoftwareDisabledHint: '当前为调试 / 开发版本，已禁用匿名数据上报',
     maxLogsPerInstance: '每个实例保留的日志上限',
     maxLogsPerInstanceHint: '超过上限会自动丢弃最旧的日志（建议 500～2000）',
     resetWindowLayout: '重置窗口布局',

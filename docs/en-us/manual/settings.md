@@ -56,10 +56,6 @@ Open **Settings -> Update** to check for releases on the `Stable` or `Beta` chan
 - **GitHub & Custom Mirrors**: Without a CDK, free updates automatically race built-in mirror routes against direct GitHub downloads and pick the fastest link. You can also list your own prefixes under **Custom GitHub Mirrors (Optional)** (and optionally enable **Skip speed test and use custom mirrors only**). Official SHA-256 hash verification applies to every download regardless of route.
 - **Network Proxy**: Supports HTTP and SOCKS5 proxies (for example `http://127.0.0.1:7890`) for GitHub update checks when no MirrorChyan CDK is configured.
 
-## Logs, Privacy & Optional Diagnostics
+## Logs & Local Diagnostics
 
 - **Export, Storage & Cache Cleanup** (`Settings -> Debug`): Click **Export Logs** to pack recent runtime logs and failure screenshots into a single `.zip` archive (capped at `24.5 MB`) ready to attach to a bug report. MaaPetit enables 7-day log retention, per-directory storage caps, and automatic startup cleanup of rebuildable WebView cache and orphaned update packages by default; you can inspect per-directory disk usage, adjust retention days, or clear logs and local caches with one click.
-- **Telemetry & Privacy Boundaries** (`Settings -> General -> Help Improve the Software`):
-  - Telemetry is automatically blocked in debug and development builds, configures Sentry with `send_default_pii(false)` and an anonymous hashed machine ID, and summarizes free-text inputs (such as launcher paths or webhook URLs) strictly as `'filled'` or `'empty'`.
-  - When **Error & Runtime Diagnostics** or **Coastal & Weather Visual Sampling** (capped at 5 coastal frames per device per day) uploads a diagnostic frame, MaaPetit masks the bottom-right in-game UID block black before encoding the JPEG.
-  - All four switches (**Error & Runtime Diagnostics**, **Route & Coordinate Tuning**, **Coastal & Weather Visual Sampling**, and **Eureka Statistics**) can be toggled off independently at any time.

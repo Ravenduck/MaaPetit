@@ -232,14 +232,10 @@ class AimResult:
     cancel_reason: str | None = None  # e.g. "on_target_miss", "out_of_range", "no_reticle", "target_lost"
     target_source: str | None = None
     rejected_sources: tuple[str, ...] = ()
-    aim_frame: object = None
     ring_diag: tuple[float, int, int] | None = None
-    miss_frame: object = None
     miss_xy: tuple[int, int] | None = None
-    red_frame: object = None
     red_xy: tuple[int, int] | None = None
     target_box: tuple[int, int, int, int] | None = None
-    target_conf: float | None = None
     target_is_gold: bool = False
 
 
@@ -3321,18 +3317,12 @@ def aim_and_cast_reticle(
     adapter.release()
     adapter.check()
 
-    def _ai_conf_of(fish: FishShadow | None) -> float | None:
-        if fish is not None and fish.source in ("ai_fish", "ai_gold"):
-            return round(float(fish.peak_contrast) / 100.0, 3)
-        return None
-
     target_x = initial_target.cx if initial_target is not None else None
     target_y = initial_target.cy if initial_target is not None else None
     target_area = int(initial_target.area_px) if initial_target is not None else 0
     target_is_gold = bool(initial_target.is_gold) if initial_target is not None else False
     target_source: str | None = initial_target.source if initial_target is not None else None
     target_box: tuple[int, int, int, int] | None = initial_target.box if initial_target is not None else None
-    target_conf: float | None = _ai_conf_of(initial_target)
     cancel_reason: str | None = None
     rejected_sources: list[str] = []
     fish_vx = 0.0
@@ -3359,10 +3349,7 @@ def aim_and_cast_reticle(
     cached_ocean: np.ndarray | None = None
     best_ring_diag: tuple[float, int, int] = (0.0, 99, 0)
     hit_ring_diag: tuple[float, int, int] | None = None
-    last_aim_frame = None
-    last_miss_frame = None
     last_miss_xy: tuple[int, int] | None = None
-    last_red_frame = None
     last_red_xy: tuple[int, int] | None = None
     clamped_streak = 0
     missing_ret_streak = 0
@@ -3399,7 +3386,6 @@ def aim_and_cast_reticle(
             frame = runtime.capture()
             now_t = task_time.monotonic()
             last_frame = frame
-            last_aim_frame = frame
 
             hint_xy: tuple[int, int] | None = None
             if prev_ret is not None and prev_ret.state in ("hit", "miss"):
@@ -3441,14 +3427,12 @@ def aim_and_cast_reticle(
                 last_water_ret = (ret.cx, ret.cy)
                 drop_xy = (ret.cx, ret.cy)
                 if ret.state == "miss":
-                    last_miss_frame = frame
                     last_miss_xy = (ret.cx, ret.cy)
                 if ret.coverage > best_ring_diag[0] or (
                     abs(ret.coverage - best_ring_diag[0]) < 0.02 and ret.transitions < best_ring_diag[1]
                 ):
                     best_ring_diag = (ret.coverage, ret.transitions, ret.inner_bright)
             elif ret.state == "red":
-                last_red_frame = frame
                 last_red_xy = (ret.cx, ret.cy)
 
             # Self-calibrate mouse-delta -> screen-pixel gain BEFORE handling solid `hit` so
@@ -3538,7 +3522,6 @@ def aim_and_cast_reticle(
                             ):
                                 drop_xy = (post_ret.cx, post_ret.cy)
                                 hit_ring_diag = (post_ret.coverage, post_ret.transitions, post_ret.inner_bright)
-                                last_aim_frame = post
                                 hit_cast = True
                                 runtime.log(
                                     f"抛竿落点已收心至鱼影中心附近并实线锁定（偏移 {edge_dist:.0f}px→居中），立即松手抛竿。",
@@ -3557,7 +3540,6 @@ def aim_and_cast_reticle(
                             ):
                                 drop_xy = (back_ret.cx, back_ret.cy)
                                 hit_ring_diag = (back_ret.coverage, back_ret.transitions, back_ret.inner_bright)
-                                last_aim_frame = back
                                 hit_cast = True
                                 runtime.log(
                                     f"抛竿收心回退至原实线锁定点（cov={back_ret.coverage:.2f}, tr={back_ret.transitions}），立即松手抛竿。",
@@ -3608,7 +3590,6 @@ def aim_and_cast_reticle(
                         if post_ret is not None and post_ret.state == "hit":
                             drop_xy = (post_ret.cx, post_ret.cy)
                             hit_ring_diag = (post_ret.coverage, post_ret.transitions, post_ret.inner_bright)
-                            last_aim_frame = post
                             hit_cast = True
                             runtime.log(
                                 f"抛竿落点已带提前量实线命中游动鱼影（v={fish_speed_now:.0f}px/s），立即松手抛竿。",
@@ -3625,7 +3606,6 @@ def aim_and_cast_reticle(
                         if back_ret is not None and back_ret.state == "hit":
                             drop_xy = (back_ret.cx, back_ret.cy)
                             hit_ring_diag = (back_ret.coverage, back_ret.transitions, back_ret.inner_bright)
-                            last_aim_frame = back
                             hit_cast = True
                             runtime.log(
                                 f"抛竿落点实线命中鱼影（cov={back_ret.coverage:.2f}, tr={back_ret.transitions}），立即松手抛竿。",
@@ -3702,7 +3682,6 @@ def aim_and_cast_reticle(
                         target_is_gold = picked.is_gold
                         target_source = picked.source
                         target_box = picked.box
-                        target_conf = _ai_conf_of(picked)
                         live_fish_synced = True
                         fish_vx, fish_vy = 0.0, 0.0
                         vel_samples = 0
@@ -3714,7 +3693,6 @@ def aim_and_cast_reticle(
                             target_is_gold = True
                             target_source = fishes[0].source
                             target_box = fishes[0].box
-                            target_conf = _ai_conf_of(fishes[0])
                             live_fish_synced = True
                             micro_probe_active = False
                             probe_anchor = None
@@ -3743,7 +3721,6 @@ def aim_and_cast_reticle(
                                 target_is_gold = target_is_gold or nearest.is_gold
                                 target_source = nearest.source
                                 target_box = nearest.box
-                                target_conf = _ai_conf_of(nearest)
                                 live_fish_synced = True
                                 last_fish_at = now_t
                             elif ret.state == "red" or not strict:
@@ -3752,7 +3729,6 @@ def aim_and_cast_reticle(
                                 target_is_gold = fishes[0].is_gold
                                 target_source = fishes[0].source
                                 target_box = fishes[0].box
-                                target_conf = _ai_conf_of(fishes[0])
                                 live_fish_synced = True
                                 micro_probe_active = False
                                 probe_anchor = None
@@ -3767,7 +3743,6 @@ def aim_and_cast_reticle(
                         target_is_gold = fishes[0].is_gold
                         target_source = fishes[0].source
                         target_box = fishes[0].box
-                        target_conf = _ai_conf_of(fishes[0])
                         live_fish_synced = True
                         micro_probe_active = False
                         probe_anchor = None
@@ -4038,7 +4013,6 @@ def aim_and_cast_reticle(
                             assert r_chk is not None
                             drop_xy = (r_chk.cx, r_chk.cy)
                             hit_ring_diag = (r_chk.coverage, r_chk.transitions, r_chk.inner_bright)
-                            last_aim_frame = chk
                             hit_cast = True
                             runtime.log(
                                 f"回拉取消途中抛竿落点实线命中鱼影（cov={r_chk.coverage:.2f}, tr={r_chk.transitions}），立即松手抛竿。",
@@ -4046,7 +4020,6 @@ def aim_and_cast_reticle(
                             )
                             break
                         if r_chk is not None and r_chk.state == "red":
-                            last_red_frame = chk
                             last_red_xy = (r_chk.cx, r_chk.cy)
                             cancelled_on_red = True
                             break
@@ -4080,7 +4053,6 @@ def aim_and_cast_reticle(
                             assert r_chk is not None
                             drop_xy = (r_chk.cx, r_chk.cy)
                             hit_ring_diag = (r_chk.coverage, r_chk.transitions, r_chk.inner_bright)
-                            last_aim_frame = chk
                             hit_cast = True
                             runtime.log(
                                 f"回拉取消途中抛竿落点实线命中鱼影（cov={r_chk.coverage:.2f}, tr={r_chk.transitions}），立即松手抛竿。",
@@ -4088,7 +4060,6 @@ def aim_and_cast_reticle(
                             )
                             break
                         if r_chk is not None and r_chk.state == "red":
-                            last_red_frame = chk
                             last_red_xy = (r_chk.cx, r_chk.cy)
                             cancelled_on_red = True
                             break
@@ -4101,9 +4072,7 @@ def aim_and_cast_reticle(
                     hit_cast = True
                     drop_xy = (r_chk.cx, r_chk.cy)
                     hit_ring_diag = (r_chk.coverage, r_chk.transitions, r_chk.inner_bright)
-                    last_aim_frame = chk
                 elif r_chk is not None and r_chk.state == "red" and last_water_ret is not None:
-                    last_red_frame = chk
                     last_red_xy = (r_chk.cx, r_chk.cy)
                     for _ in range(4):
                         if runtime.stopped:
@@ -4123,13 +4092,10 @@ def aim_and_cast_reticle(
                                 if r_chk.state == "hit":
                                     hit_cast = True
                                     hit_ring_diag = (r_chk.coverage, r_chk.transitions, r_chk.inner_bright)
-                                    last_aim_frame = chk
                                 elif r_chk.state == "miss":
-                                    last_miss_frame = chk
                                     last_miss_xy = (r_chk.cx, r_chk.cy)
                             break
                         if r_chk.state == "red":
-                            last_red_frame = chk
                             last_red_xy = (r_chk.cx, r_chk.cy)
     finally:
         set_left_hold(adapter, False, allow_background=False)
@@ -4170,14 +4136,10 @@ def aim_and_cast_reticle(
             cancel_reason=cancel_reason or "timeout",
             target_source=target_source,
             rejected_sources=tuple(rejected_sources),
-            aim_frame=last_aim_frame,
             ring_diag=final_ring_diag,
-            miss_frame=last_miss_frame,
             miss_xy=last_miss_xy,
-            red_frame=last_red_frame,
             red_xy=last_red_xy,
             target_box=target_box,
-            target_conf=target_conf,
             target_is_gold=target_is_gold,
         )
 
@@ -4189,14 +4151,10 @@ def aim_and_cast_reticle(
         cancel_reason=None,
         target_source=target_source,
         rejected_sources=tuple(rejected_sources),
-        aim_frame=last_aim_frame,
         ring_diag=final_ring_diag,
-        miss_frame=last_miss_frame,
         miss_xy=last_miss_xy,
-        red_frame=last_red_frame,
         red_xy=last_red_xy,
         target_box=target_box,
-        target_conf=target_conf,
         target_is_gold=target_is_gold,
     )
 

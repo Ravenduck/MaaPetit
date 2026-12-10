@@ -36,7 +36,7 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 - 进入 `task_session(context, task_id)`，自动响应窗口失焦暂停、恢复重截帧与首帧分辨率校验。
 - 捕获 `TaskStopped` 及一切未处理异常并转换为明确的失败返回值（`False` 或 `None`），防止异常穿透 ctypes 布尔回调产生未定义行为。
 - 动作返回失败或抛出异常时，自动通过 `session.evidence.save()` 保存现场帧与堆栈尾部，并推送 `MaaPetit_Daily_Message` 提示。
-- 统计节点耗时与业务指标，对非静默动作发送匿名 `task_summary` 事件；若装饰器声明了 `stop_on_failure=True`，失败后会立即调用 `context.tasker.post_stop()` 终止后续队列。
+- 若装饰器声明了 `stop_on_failure=True`，失败后会立即调用 `context.tasker.post_stop()` 终止后续队列。
 
 ### Custom Action 全表（17 个 `maapetit.*` 动作 + 4 个内部/调试动作）
 
@@ -58,17 +58,15 @@ MaaPetit 的流水线文件与推理模型存放在 `resource/` 目录下。与�
 | `maapetit.bazaar_bridge_fishing` | `agent/action/bazaar_bridge_fishing.py:120` | `False` | `MaaPetit_BazaarBridgeFishing` | 星空街市 H 形双桥面巡回寻鱼、多人抢鱼回避与连续垂钓 |
 | `maapetit.auto_cook` | `agent/action/cooking.py` | `False` | `MaaPetit_AutoCook` | 灶台连续烹饪，内置槽位双帧品质范围校验（蓝色/紫色/金色及以下）与高品质食材确认弹窗自动取消/确认 |
 | `maapetit.exploration` | `agent/action/exploration.py:9` | `False` | `MaaPetit_Exploration` | 手操探索期间的常驻后台轮询入口，按开关调度 11 项轻量辅助 |
-| `maapetit.feature_settings` | `agent/action/daily_config.py:19` | `False` | `MaaPetit_FocusLost`, `MaaPetit_Assist_*` | 静态遥测豁免的配置载体动作，供运行时查询 `pipeline_override` 参数 |
+| `maapetit.feature_settings` | `agent/action/daily_config.py:19` | `False` | `MaaPetit_FocusLost`, `MaaPetit_Assist_*` | 配置载体动作，供运行时查询 `pipeline_override` 参数 |
 | `maapetit.daily_module` | `agent/action/daily_tasks.py:116` | `False` | `MaaPetit_CropMarket`, `MaaPetit_GalacticBazaar` | 单独运行 `MODULE_REGISTRY` 中的指定开发中日常子模块 |
 | `maapetit.game_key` | `agent/action/game_key.py:28` | `False` | 自定义按键节点 | 按逻辑动作名或键名执行单击/长按（与 `PressConfiguredKeyAction` 共用实现） |
-| `PressConfiguredKeyAction` | `agent/action/game_key.py:34` | `False` | `MaaPetit_Key_*` | `resource/pipeline/game_keys.json` 使用的按键派发注册名（静态遥测豁免） |
-| `LogMessageAction` | `agent/action/daily_config.py:10` | `False` | `MaaPetit_Daily_Message` | 将消息写入运行日志与客户端焦点提示流（静态遥测豁免） |
+| `PressConfiguredKeyAction` | `agent/action/game_key.py:34` | `False` | `MaaPetit_Key_*` | `resource/pipeline/game_keys.json` 使用的按键派发注册名 |
+| `LogMessageAction` | `agent/action/daily_config.py:10` | `False` | `MaaPetit_Daily_Message` | 将消息写入运行日志与客户端焦点提示流 |
 | `DailyRoutineAction` | `agent/action/daily_tasks.py:39` | `True` | `MaaPetit_DailyRoutine` | 按游戏日（`06:00` 刷新）编排开发中日常一条龙子模块并汇总完成状态 |
 | `InspectUIAction` | `agent/action/daily_tasks.py:137` | `False` | `MaaPetit_InspectUI` | 开发者采图动作：导出遮黑右下角 UID 后的 `1280x720` 截图与全屏 OCR 框 JSON |
 
 > [!NOTE]
-> `agent/registration.py` 中的 `_TELEMETRY_SILENT_ACTIONS` 集合包含 `LogMessageAction`、`InspectUIAction`、`PressConfiguredKeyAction`、`maapetit.daily_config`、`maapetit.feature_settings` 与 `maapetit.game_key`，这些高频辅助动作执行完毕后不会触发 `task_summary` 遥测事件。
-
 ### Custom Recognition（1 个）
 
 MaaPetit 注册了 1 个自定义识别器 `maapetit.ui_template`（位于 `agent/recognition/ui_template.py:14`，对应基础节点 `MaaPetit_UITemplate`），用于解决游戏半透明 HUD 背景变化导致的常规 RGB 模板匹配漂移问题。

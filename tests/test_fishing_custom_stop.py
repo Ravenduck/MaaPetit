@@ -156,17 +156,6 @@ class _FakeStatsTracker:
         self.finished_kwargs = kwargs
 
 
-class _FakeSampler:
-    def __init__(self, *args, **kwargs) -> None:
-        pass
-
-    def submit(self, *args, **kwargs) -> None:
-        pass
-
-    def maybe_capture_lighting_shift(self, *args, **kwargs) -> None:
-        pass
-
-
 class _FakeFishingVision:
     bite_ready = True
     tool_tab_ready = True
@@ -277,7 +266,6 @@ class FishingStopPolicyUnitTests(unittest.TestCase):
         self.assertEqual(ctrl.check(0), "已达到 25 分钟")
 
 
-
 class SpotFishingCustomStopTests(unittest.TestCase):
     def _run_spot(
         self,
@@ -326,7 +314,6 @@ class SpotFishingCustomStopTests(unittest.TestCase):
             patch.object(f_mod, "CoastalVision", return_value=_FakeCoastalVision()),
             patch.object(f_mod, "DialogueDetector", return_value=_FakeDialogueDetector()),
             patch.object(f_mod, "FoodVision", return_value=_FakeFoodVision()),
-            patch.object(f_mod, "CoastalSampleCollector", return_value=_FakeSampler()),
             patch.object(f_mod, "FishingSessionTracker", side_effect=_make_stats),
             patch.object(f_mod, "run_reel_loop", side_effect=_fake_run_reel_loop),
             patch.object(f_mod, "retract_cast_and_wait", side_effect=_fake_retract),
@@ -335,7 +322,6 @@ class SpotFishingCustomStopTests(unittest.TestCase):
             patch.object(f_mod, "ensure_fishing_rod_equipped", return_value=True),
             patch.object(f_mod, "task_time", fake_task_time),
             patch.object(fishing_stop, "task_time", fake_task_time),
-            patch("telemetry.record_task_metrics", lambda **kw: None),
         ):
             argv = SimpleNamespace(custom_action_param=json.dumps(params), node_name="MaaPetit_Fishing")
             result = f_mod.FishingAction().run(SimpleNamespace(), argv)
@@ -539,13 +525,13 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
                 clock.advance_active(per_outcome_active_s)
             if pause_after_outcome and call_idx in pause_after_outcome:
                 clock.advance_paused(pause_after_outcome[call_idx])
-            action._last_catch_info = (None, None, None)
+            action._last_catch_info = (None, None)
             action._last_catch_radiant = False
             action._last_catch_new = False
             return (outcome, None)
 
         fake_task_time = SimpleNamespace(monotonic=clock.monotonic, sleep=lambda s: clock.advance_active(s))
-        fake_aim_res = SimpleNamespace(status="hit_cast", drop_xy=(640, 360), cancel_reason=None, frame=None, rejected_sources=(), target_is_gold=False, target_source="cv", target_box=None, target_conf=None)
+        fake_aim_res = SimpleNamespace(status="hit_cast", drop_xy=(640, 360), cancel_reason=None, frame=None, rejected_sources=(), target_is_gold=False, target_source="cv", target_box=None)
 
         patches = [
             patch.object(cf_mod, "Runtime", return_value=runtime),
@@ -553,7 +539,6 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(cf_mod, "CoastalVision", return_value=_FakeCoastalVision()),
             patch.object(cf_mod, "DialogueDetector", return_value=_FakeDialogueDetector()),
             patch.object(cf_mod, "FoodVision", return_value=_FakeFoodVision()),
-            patch.object(cf_mod, "CoastalSampleCollector", return_value=_FakeSampler()),
             patch.object(cf_mod, "FishingSessionTracker", side_effect=_make_stats),
             patch.object(cf_mod, "ensure_fishing_rod_equipped", return_value=True),
             patch.object(cf_mod, "segment_open_ocean", return_value=np.zeros((720, 1280), dtype=np.uint8)),
@@ -565,7 +550,6 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(cf_mod, "detect_incoming_call_popup", return_value=None),
             patch.object(cf_mod, "is_idle_hud", return_value=True),
             patch.object(cf_mod, "aim_and_cast_reticle", return_value=fake_aim_res),
-            patch.object(cf_mod, "submit_aim_samples", lambda *a, **kw: None),
             patch.object(cf_mod, "relative_camera", lambda *a, **kw: None),
             patch.object(cf_mod, "task_time", fake_task_time),
             patch.object(fishing_stop, "task_time", fake_task_time),
@@ -573,7 +557,6 @@ class CoastalFishingCustomStopTests(unittest.TestCase):
             patch.object(action, "_verify_fish_multi_angle", return_value=(fish_shadow, 0)),
             patch.object(action, "_finish_cast_and_reel", side_effect=_fake_finish_cast_and_reel),
             patch.object(action, "_ensure_stamina", return_value=(True, 0, runtime._frame)),
-            patch("telemetry.record_task_metrics", lambda **kw: None),
         ]
         with ExitStack() as stack:
             for ctx in patches:

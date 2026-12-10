@@ -10,7 +10,6 @@ import type {
   ControllerConfig,
   AgentConfig,
   TaskConfig,
-  ControllerTelemetryInfo,
   InstanceRuntimeInfo,
 } from '@/types/maa';
 import { loggers } from '@/utils/logger';
@@ -22,7 +21,6 @@ import { apiDelete, apiGet, apiPost, apiPut, getApiBase } from '@/utils/backendA
 import * as wsService from '@/services/wsService';
 import { useAppStore } from '@/stores/appStore';
 import { isDeveloperTask, ROUTE_TEST_ENTRY } from '@/utils/developerTasks';
-import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 
 const log = loggers.maa;
 
@@ -535,7 +533,6 @@ export const maaService = {
    * @param cwd 工作目录（Agent 子进程的 CWD）
    * @param tcpCompatMode 通信兼容模式（强制使用 TCP）
    * @param piEnvs PI v2.5.0 环境变量（Agent 子进程注入）
-   * @param controllerInfo 当前 controller 的名称与类型（仅用于遥测埋点）
    * @returns 任务 ID 列表
    */
   async startTasks(
@@ -545,16 +542,9 @@ export const maaService = {
     cwd?: string,
     tcpCompatMode?: boolean,
     piEnvs?: Record<string, string>,
-    controllerInfo?: ControllerTelemetryInfo,
     logRedactSecrets?: string[],
   ): Promise<number[]> {
-    const {
-      devMode,
-      projectInterface,
-      helpImproveRouteTelemetry,
-      helpImproveCoastalSamples,
-      helpImproveBlessingStats,
-    } = useAppStore.getState();
+    const { devMode, projectInterface } = useAppStore.getState();
     const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
       isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
     if (hasDeveloperTask && !devMode) {
@@ -570,17 +560,9 @@ export const maaService = {
       // 是否还在执行以 MaaTaskerRunning 的实时结果为准。
       if (Object.values(state.instances).some(item => item.isRunning))
         throw new Error('请先停止正在运行的任务组，再启动日常或辅助功能。');
-    const coastalSamplesEnabled =
-      !isTelemetryBlockedByBuild(projectInterface) && helpImproveCoastalSamples;
     piEnvs = {
       ...piEnvs,
       PI_MAAPETIT_DEV_MODE: devMode ? '1' : '0',
-      PI_MAAPETIT_ROUTE_TELEMETRY: helpImproveRouteTelemetry ? '1' : '0',
-      PI_MAAPETIT_COASTAL_SAMPLES: coastalSamplesEnabled ? '1' : '0',
-      PI_MAAPETIT_COASTAL_UPLOAD_URL:
-        projectInterface?.telemetry?.sentry?.coastal_sample_endpoint ?? '',
-      PI_MAAPETIT_APP_VERSION: projectInterface?.version ?? '',
-      PI_MAAPETIT_BLESSING_STATS: helpImproveBlessingStats ? '1' : '0',
       PI_MAAPETIT_RUN_PLAN: JSON.stringify({
         schema_version: 1,
         id: randomUUID(),
@@ -615,7 +597,6 @@ export const maaService = {
           cwd: cwd || null,
           tcp_compat_mode: tcpCompatMode || false,
           pi_envs: agentConfigs && agentConfigs.length > 0 && piEnvs ? piEnvs : null,
-          controller_info: controllerInfo ?? null,
         },
       );
       log.info('任务已提交 (HTTP), taskIds:', result.taskIds);
@@ -629,7 +610,6 @@ export const maaService = {
       cwd: cwd || '.',
       tcpCompatMode: tcpCompatMode || false,
       piEnvs: hasAgent && piEnvs ? piEnvs : null,
-      controllerInfo: controllerInfo ?? null,
     });
     log.info('任务已提交, taskIds:', taskIds);
     return taskIds;

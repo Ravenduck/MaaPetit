@@ -6,7 +6,7 @@ MaaPetit executes game automation inside the embedded Python 3.12.10 process (`a
 
 ### 1. Implement an `@agent_action` Handler
 
-Create a module under `agent/action/` (or add a handler class to an existing domain module). Always decorate with `@agent_action` from `registration`, not raw `AgentServer.custom_action`, so your handler inherits profiling, UI status scoping, telemetry summaries, failure snapshot capture, and C-callback exception containment:
+Create a module under `agent/action/` (or add a handler class to an existing domain module). Always decorate with `@agent_action` from `registration`, not raw `AgentServer.custom_action`, so your handler inherits profiling, UI status scoping, failure snapshot capture, and C-callback exception containment:
 
 ```python
 from __future__ import annotations
@@ -41,7 +41,6 @@ class MyFeatureAction(CustomAction):
 Decorator options in `agent/registration.py`:
 
 - `stop_on_failure=True`: calls `context.tasker.post_stop()` if the action returns `False` or raises an exception. Reserve this for queue-wide prerequisites such as `maapetit.start_game`; normal tasks keep `stop_on_failure=False` so subsequent tasks in the queue can continue.
-- `_TELEMETRY_SILENT_ACTIONS`: utility carrier or logging actions (`LogMessageAction`, `InspectUIAction`, `PressConfiguredKeyAction`, `maapetit.feature_settings`, `maapetit.game_key`) are listed in `_TELEMETRY_SILENT_ACTIONS` so high-frequency helper calls do not emit `task_summary` events.
 
 ### 2. Import the Module in `agent/main.py`
 

@@ -20,7 +20,6 @@ import {
   isTaskCompatible,
 } from '@/stores/helpers';
 import { maaService } from '@/services/maaService';
-import { buildTaskOptionSummary } from '@/services/telemetryService';
 import { collectPasswordPlaintextsFromRunnableTasks } from '@/utils/passwordOptionValues';
 import clsx from 'clsx';
 import {
@@ -1315,12 +1314,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
                 useAppStore.getState().globalOptionValues,
               ),
               selected_task_id: selectedTask.id,
-              task_name: taskDef.name,
-              options: buildTaskOptionSummary(
-                selectedTask,
-                taskDef.option,
-                specialTask?.optionDefs ?? projectInterface?.option,
-              ),
             };
           },
         );
@@ -1362,10 +1355,6 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
           basePath,
           tcpCompatMode,
           piEnvs,
-          {
-            name: currentControllerName,
-            type: projectInterface?.controller.find((c) => c.name === currentControllerName)?.type,
-          },
           collectPasswordPlaintextsFromRunnableTasks(
             runnableTasks,
             useAppStore.getState().globalOptionValues,

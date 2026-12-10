@@ -50,7 +50,6 @@ from bazaar_fishing_vision import (
     wrap_angle_deg,
 )
 from client_config import parse_custom_param
-from coastal_samples import CoastalSampleCollector, submit_aim_samples
 from coastal_vision import (
     CoastalVision,
     FishShadow,
@@ -977,7 +976,7 @@ class BazaarBridgeFishingAction(CustomAction):
             return ("network_recovered", None)
 
         if reel_outcome == "new_catch":
-            catch_rarity, catch_badge_bgr = inspect_catch_toast_rarity(toast_catch_frames)
+            catch_rarity, _ = inspect_catch_toast_rarity(toast_catch_frames)
             catch_info = finish_catch_dialogue(
                 runtime,
                 vision,
@@ -995,7 +994,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 f"第 {cast_idx} 竿触发新图鉴/渔获气泡{name_tag}{radiant_tag}（红线控线 {red_pauses} 次）。",
                 detail=True,
             )
-            self._last_catch_info = (caught_name, catch_rarity, catch_badge_bgr)
+            self._last_catch_info = (caught_name, catch_rarity)
             self._last_catch_radiant = caught_radiant
             self._last_catch_new = True
             return ("caught", None)
@@ -1004,7 +1003,7 @@ class BazaarBridgeFishingAction(CustomAction):
             if is_line_snap_after_reel(runtime, toast_detected=reel_toast_detected):
                 runtime.log(f"第 {cast_idx} 竿检测到断线/脱钩提示，记为脱钩。", detail=True)
                 return ("escaped", None)
-            catch_rarity, catch_badge_bgr = inspect_catch_toast_rarity(toast_catch_frames)
+            catch_rarity, _ = inspect_catch_toast_rarity(toast_catch_frames)
             caught_name = None
             caught_radiant = False
             if record_harvest:
@@ -1018,7 +1017,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 )
                 caught_name = catch_info.name
                 caught_radiant = catch_info.is_radiant
-            self._last_catch_info = (caught_name, catch_rarity, catch_badge_bgr)
+            self._last_catch_info = (caught_name, catch_rarity)
             self._last_catch_radiant = caught_radiant
             self._last_catch_new = False
             name_tag = f"（{caught_name}）" if caught_name else ""
@@ -1119,7 +1118,6 @@ class BazaarBridgeFishingAction(CustomAction):
         fishing_vision: FishingVision,
         detector: DialogueDetector,
         food_vision: FoodVision,
-        sampler: CoastalSampleCollector,
         *,
         side: str,
         spot_label: str,
@@ -1171,7 +1169,6 @@ class BazaarBridgeFishingAction(CustomAction):
                     return ("stopped", catches_added, casts_added, eats_added)
                 if spot_net.recovered:
                     return ("network_recovered", catches_added, casts_added, eats_added)
-            sampler.maybe_capture_lighting_shift(frame)
             if runtime.find_text(BAG_FULL_KEYWORDS, roi=CENTER_TOAST_ROI, frame=frame, ignore_case=True) is not None:
                 runtime.log("检测到背包已满或钓具状态提示，街市绕桥钓鱼安全停止。")
                 return ("stop", catches_added, casts_added, eats_added)
@@ -1279,19 +1276,6 @@ class BazaarBridgeFishingAction(CustomAction):
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 10.0))
                 continue
 
-            if target.is_gold:
-                gold_meta = {
-                    "frame_kind": "pre_aim",
-                    "target_xy": [round(float(target.cx), 1), round(float(target.cy), 1)],
-                    "box": [int(v) for v in target.box],
-                    "source": str(target.source),
-                    "is_gold": True,
-                    "spot": spot_label,
-                    "side": side,
-                }
-                if target.source in ("ai_fish", "ai_gold"):
-                    gold_meta["ai_conf"] = round(float(target.peak_contrast) / 100.0, 3)
-                sampler.submit(target_frame, "bazaar_gold_fish", meta=gold_meta, priority=True)
             gold_tag = "金边高品质" if target.is_gold else ""
             runtime.log(
                 f"{spot_label}锁定{gold_tag}运河鱼影（{int(target.cx)},{int(target.cy)}，面积 {target.area_px}），精准抛竿瞄准中……",
@@ -1308,7 +1292,6 @@ class BazaarBridgeFishingAction(CustomAction):
                         and not any(exp > now and math.hypot(fish.cx - sx, fish.cy - sy) <= 75.0
                                     for sx, sy, exp in skip_zones))
 
-            bazaar_extra_meta = {"spot": spot_label, "side": side}
             exhausted_recoveries = 0
             recast_used = False
             while True:
@@ -1336,7 +1319,7 @@ class BazaarBridgeFishingAction(CustomAction):
                 if aim_res.status == "stamina":
                     outcome, recovery_frame = "stamina", aim_res.frame
                 else:
-                    self._last_catch_info = (None, None, None)
+                    self._last_catch_info = (None, None)
                     self._last_catch_radiant = False
                     self._last_catch_new = False
                     outcome, recovery_frame = self._finish_cast_and_reel(
@@ -1401,19 +1384,6 @@ class BazaarBridgeFishingAction(CustomAction):
                     consecutive_misses += 1
                     if stats is not None:
                         stats["escaped" if outcome == "escaped" else "misses"] += 1
-                    submit_aim_samples(
-                        sampler,
-                        aim_res,
-                        pre_aim_frame=target_frame,
-                        target=target,
-                        bite_outcome=outcome,
-                        extra_meta=bazaar_extra_meta,
-                    )
-                    sampler.submit(
-                        recovery_frame,
-                        "bazaar_cast_escape",
-                        meta={**bazaar_extra_meta, "bite_outcome": outcome},
-                    )
                     runtime.log(f"{spot_label}收竿后重新找到附近鱼影，原地补抛。", detail=True)
                 target, target_frame = refreshed
                 if avoid_competition and self._confirm_other_player_cast(runtime, fishing_vision, target_frame, side=side):
@@ -1436,18 +1406,6 @@ class BazaarBridgeFishingAction(CustomAction):
                 if stats is not None:
                     stats["aim_cancels"] += 1
                     stats[f"cancel:{aim_res.cancel_reason or 'timeout'}"] += 1
-                submit_aim_samples(
-                    sampler,
-                    aim_res,
-                    pre_aim_frame=target_frame,
-                    target=target,
-                    extra_meta=bazaar_extra_meta,
-                )
-                sampler.submit(
-                    aim_res.frame,
-                    "bazaar_cast_escape",
-                    meta={**bazaar_extra_meta, "cancel_reason": aim_res.cancel_reason or "timeout"},
-                )
                 skip_zones.append((target.cx, target.cy, task_time.monotonic() + 7.5))
                 consecutive_misses += 1
                 runtime.sleep(0.35)
@@ -1455,18 +1413,7 @@ class BazaarBridgeFishingAction(CustomAction):
                     return ("done", catches_added, casts_added, eats_added)
                 continue
 
-            c_name, c_rarity, c_badge_bgr = getattr(self, "_last_catch_info", (None, None, None))
-            submit_aim_samples(
-                sampler,
-                aim_res,
-                pre_aim_frame=target_frame,
-                target=target,
-                bite_outcome=outcome,
-                catch_name=c_name,
-                catch_rarity=c_rarity,
-                catch_badge_bgr=c_badge_bgr,
-                extra_meta=bazaar_extra_meta,
-            )
+            c_name, c_rarity = getattr(self, "_last_catch_info", (None, None))
             if outcome == "caught":
                 catches_added += 1
                 if stats is not None:
@@ -1492,12 +1439,6 @@ class BazaarBridgeFishingAction(CustomAction):
                         stats["escaped"] += 1
                     else:
                         stats["misses"] += 1
-                if outcome in ("escaped", "miss"):
-                    sampler.submit(
-                        runtime.capture(),
-                        "bazaar_cast_escape",
-                        meta={**bazaar_extra_meta, "bite_outcome": outcome},
-                    )
                 consecutive_misses += 1
                 if consecutive_misses >= 3:
                     return ("done", catches_added, casts_added, eats_added)
@@ -1687,7 +1628,6 @@ class BazaarBridgeFishingAction(CustomAction):
         localizer = BazaarBridgeLocalizer()
         detector = DialogueDetector(vertical_scale_fn=lambda: runtime.capture_vertical_scale)
         food_vision = FoodVision()
-        sampler = CoastalSampleCollector(mode="bazaar", controller=runtime.controller)
         adapter = runtime._foreground_input()
 
         params = parse_custom_param(argv.custom_action_param)
@@ -1776,10 +1716,8 @@ class BazaarBridgeFishingAction(CustomAction):
             if runtime.stopped:
                 return False
             if pose is None:
-                sampler.submit(runtime.capture(), "bazaar_pose_lost", meta={"frame_kind": "startup"}, priority=True)
                 runtime.log("未能通过拱桥视觉定位当前位置，请站在星空街市蓝金色拱桥附近后重试。")
                 return False
-            sampler.submit(runtime.capture(), "bazaar_startup", meta={"frame_kind": "startup"})
 
             # Pick initial bank and starting corner directly from true metric world coordinates.
             bank_idx = 0 if pose.y < 0.0 else 1
@@ -1851,7 +1789,6 @@ class BazaarBridgeFishingAction(CustomAction):
                                     approach_x=spot.get("approach_x"),
                                 )
                     if pose is None:
-                        sampler.submit(runtime.capture(), "bazaar_pose_lost")
                         pose_lost_failure = True
                         runtime.log(f"前往 {spot['label']} 时丢失拱桥定位，街市绕桥钓鱼安全停止。")
                         break
@@ -1863,7 +1800,6 @@ class BazaarBridgeFishingAction(CustomAction):
                         fishing_vision,
                         detector,
                         food_vision,
-                        sampler,
                         side=spot["side"],
                         spot_label=spot["label"],
                         max_catches=max_catches,
@@ -1967,7 +1903,6 @@ class BazaarBridgeFishingAction(CustomAction):
                     if cleared and not runtime.stopped:
                         pose = self._acquire_initial_pose(runtime, adapter, localizer)
                 if pose is None:
-                    sampler.submit(runtime.capture(), "bazaar_pose_lost")
                     pose_lost_failure = True
                     runtime.log("过桥或 180° 掉头后未能重新定位拱桥位姿，街市绕桥钓鱼安全停止。")
                     break
@@ -2001,26 +1936,6 @@ class BazaarBridgeFishingAction(CustomAction):
                     "crossings": crossings,
                     "avoided_spots": avoided_spots,
                 },
-            )
-            from telemetry import record_task_metrics
-
-            cancel_reasons = {
-                k[7:]: int(v) for k, v in spot_stats.items() if k.startswith("cancel:") and v > 0
-            }
-            record_task_metrics(
-                mode="bazaar_bridge",
-                casts=casts,
-                catches=catches,
-                gold_catches=int(spot_stats["gold_catches"]),
-                eats=eats,
-                crossings=crossings,
-                avoided_spots=avoided_spots,
-                avoid_competition=avoid_competition,
-                pose_lost=pose_lost_failure,
-                aim_cancels=int(spot_stats["aim_cancels"]),
-                cancel_reasons=cancel_reasons,
-                escaped=int(spot_stats["escaped"]),
-                misses=int(spot_stats["misses"]),
             )
             adapter.release()
             if runtime.stopped and casts > 0:

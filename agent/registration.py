@@ -3,13 +3,11 @@ from copy import copy
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Event
-import time
 import traceback
 from performance import action_profile
 from message_log import message_scope
 from navigation.models import GameWindowClosed, NavigationError
 from task_control import TaskStopped, task_session
-from telemetry import emit_env_profile_once, emit_event, telemetry_scope
 
 from maa.agent.agent_server import AgentServer
 
@@ -17,16 +15,6 @@ from maa.agent.agent_server import AgentServer
 _LOCAL_REGISTRATION = ContextVar("local_action_registration", default=False)
 _ACTION_TYPES = {}
 _RECOGNITION_TYPES = {}
-_TELEMETRY_SILENT_ACTIONS = frozenset(
-    {
-        "LogMessageAction",
-        "InspectUIAction",
-        "PressConfiguredKeyAction",
-        "maapetit.daily_config",
-        "maapetit.feature_settings",
-        "maapetit.game_key",
-    }
-)
 
 
 @contextmanager
@@ -72,23 +60,19 @@ def agent_action(name, *, stop_on_failure=False):
         def guarded(self, context, argv):
             task_id = getattr(getattr(argv, "task_detail", None), "task_id", 0)
             succeeded = False
-            outcome = "failed"
-            started_at = time.monotonic()
-            with action_profile(argv.node_name) as profile, message_scope(argv.node_name), telemetry_scope() as t_metrics:
+            with action_profile(argv.node_name) as profile, message_scope(argv.node_name):
                 try:
                     with task_session(context, task_id) as session:
                         saved = session.evidence.saved if session else 0
                         try:
                             result = run(self, context, argv)
                         except TaskStopped:
-                            outcome = "stopped"
                             raise
                         except Exception as error:
                             if (isinstance(error, NavigationError) and not isinstance(error, GameWindowClosed)
                                     and session and session.stopped()):
                                 # 停止后按键、截图等操作都会失败，由此抛出的错误按正常停止处理。
                                 raise TaskStopped(str(error)) from error
-                            outcome = "exception"
                             if session:
                                 session.evidence.save("action_exception", str(error), details={
                                     "node": argv.node_name, "action": name,
@@ -101,21 +85,13 @@ def agent_action(name, *, stop_on_failure=False):
                             session.evidence.save("action_failed", "动作返回失败", details={
                                 "node": argv.node_name, "action": name,
                                 "phase": "after_action_return"}, generation=session.generation)
-                        if session and session.stopped():
-                            outcome = "stopped"
-                        elif result:
-                            outcome = "completed"
-                        else:
-                            outcome = "failed"
                     succeeded = bool(result)
                     if profile is not None:
                         profile.succeeded = bool(result)
                     return result
                 except TaskStopped:
-                    outcome = "stopped"
                     return False
                 except Exception as error:
-                    outcome = "exception"
                     # Never let an exception escape a ctypes boolean callback:
                     # its undefined return value can otherwise look successful.
                     if profile is not None:
@@ -129,26 +105,6 @@ def agent_action(name, *, stop_on_failure=False):
                         pass
                     return False
                 finally:
-                    if name not in _TELEMETRY_SILENT_ACTIONS:
-                        try:
-                            duration_s = round(max(0.0, time.monotonic() - started_at), 1)
-                            summary_data = {
-                                "action": str(name),
-                                "node": str(getattr(argv, "node_name", "") or ""),
-                                "outcome": outcome,
-                                "duration_s": duration_s,
-                                "early_stop": bool(outcome == "stopped" and duration_s <= 60.0),
-                            }
-                            if t_metrics:
-                                summary_data["metrics"] = dict(t_metrics)
-                            emit_event("task_summary", summary_data)
-                            task_ctrl = getattr(getattr(context, "tasker", None), "controller", None)
-                            if task_ctrl is not None:
-                                emit_env_profile_once(controller=task_ctrl)
-                            else:
-                                emit_env_profile_once()
-                        except Exception:
-                            pass
                     # Startup is a prerequisite for the entire queue. Ordinary
                     # actions retain their existing skip-on-failure behavior.
                     if stop_on_failure and not succeeded:

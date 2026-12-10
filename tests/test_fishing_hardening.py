@@ -816,8 +816,6 @@ class TestFishingStaminaRetry(unittest.TestCase):
                 detector = SimpleNamespace(detect=lambda _frame: object() if dialogue_open else None)
                 food = SimpleNamespace(ready=False)
                 reticle = SimpleNamespace(reticle_ready=False)
-                sampler = SimpleNamespace(maybe_capture_lighting_shift=lambda _frame: None,
-                                          submit=lambda *_a, **_kw: None)
                 stats = Counter()
 
                 with (
@@ -832,7 +830,7 @@ class TestFishingStaminaRetry(unittest.TestCase):
                     patch.object(action, "_pitch_to_top_down"),
                 ):
                     outcome = action._fish_current_spot(
-                        runtime, adapter, reticle, vision, detector, food, sampler,
+                        runtime, adapter, reticle, vision, detector, food,
                         side="north", spot_label="测试桥角", max_catches=1, catches=0, casts=0,
                         bite_timeout=10.0, reel_timeout=10.0, auto_eat=True,
                         record_harvest=False, avoid_competition=False,
@@ -945,10 +943,6 @@ class TestFishingRecastAfterRetraction(unittest.TestCase):
                     is_tool_visible=lambda _image: not cast_active,
                     detect_bite=lambda _image: None,
                 )
-                sampler = SimpleNamespace(
-                    maybe_capture_lighting_shift=lambda _image: None,
-                    submit=lambda *_a, **_kw: None,
-                )
                 stats = Counter()
                 with (
                     patch.object(bf_mod.task_time, "monotonic", side_effect=lambda: elapsed),
@@ -963,7 +957,7 @@ class TestFishingRecastAfterRetraction(unittest.TestCase):
                 ):
                     outcome = action._fish_current_spot(
                         runtime, adapter, SimpleNamespace(reticle_ready=False), vision,
-                        SimpleNamespace(detect=lambda _image: None), SimpleNamespace(ready=False), sampler,
+                        SimpleNamespace(detect=lambda _image: None), SimpleNamespace(ready=False),
                         side="north", spot_label="测试桥角", max_catches=1, catches=0, casts=0,
                         bite_timeout=8.0, reel_timeout=15.0, auto_eat=True, record_harvest=False,
                         avoid_competition=False, harvest_counts=Counter(), stats=stats,
@@ -1059,9 +1053,6 @@ class TestManualStopSummary(unittest.TestCase):
             "CoastalVision": lambda: SimpleNamespace(reticle_ready=True),
             "DialogueDetector": lambda **_kw: SimpleNamespace(detect=lambda _frame: None),
             "FoodVision": lambda: SimpleNamespace(ready=False),
-            "CoastalSampleCollector": lambda **_kw: SimpleNamespace(
-                submit=lambda *_a, **_k: None, maybe_capture_lighting_shift=lambda _frame: None,
-            ),
             "ensure_fishing_rod_equipped": lambda *_a, **_kw: True,
             **stubs,
         }

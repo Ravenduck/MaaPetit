@@ -351,7 +351,6 @@ class TestSmoothTurnStallStreakAndBackoff(unittest.TestCase):
             patch.object(cf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=True)),
             patch.object(cf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
             patch.object(cf_mod, "DialogueDetector", return_value=SimpleNamespace(detect=lambda _f: None)),
-            patch.object(cf_mod, "CoastalSampleCollector", return_value=MagicMock()),
             patch.object(cf_mod, "FishingSessionTracker", return_value=SimpleNamespace(finish=lambda *a, **kw: None, fish_rarity={})),
             patch.object(cf_mod, "ensure_fishing_rod_equipped", return_value=True),
             patch.object(cf_mod, "dismiss_fishing_blocking_popup", return_value=False),
@@ -371,7 +370,6 @@ class TestSmoothTurnStallStreakAndBackoff(unittest.TestCase):
             patch.object(action, "_walk_guarded", side_effect=_fake_walk),
             patch.object(action, "_smooth_turn_around", side_effect=_fake_smooth),
             patch.object(action, "_turn_around", side_effect=_fake_turn_around),
-            patch("telemetry.record_task_metrics"),
         )
         with ExitStack() as stack:
             for cm in patches:
@@ -738,7 +736,6 @@ class TestMapReturnAndCancelTracking(unittest.TestCase):
             patch.object(cf_mod, "FishingVision", return_value=SimpleNamespace(bite_ready=True)),
             patch.object(cf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=True)),
             patch.object(cf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
-            patch.object(cf_mod, "CoastalSampleCollector", return_value=MagicMock()),
             patch.object(cf_mod, "FishingSessionTracker", return_value=SimpleNamespace(finish=lambda *a, **kw: None, fish_rarity={})),
             patch.object(cf_mod, "ensure_fishing_rod_equipped", return_value=True),
             patch.object(action, "_pitch_to_top_down"),
@@ -746,7 +743,6 @@ class TestMapReturnAndCancelTracking(unittest.TestCase):
             patch.object(cf_mod, "segment_open_ocean", return_value=empty_oc),
             patch.object(cf_mod, "detect_ocean_side", return_value=None),
             patch.object(cf_mod, "return_to_coast_via_map") as m_map_ret,
-            patch("telemetry.record_task_metrics"),
         ):
             ok = action.run(object(), fake_argv)
         self.assertFalse(bool(getattr(ok, "success", ok)))

@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import time as _wall_time
 from typing import Iterable, Sequence
 
 from daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
@@ -13,7 +12,6 @@ from game_view import DisplayProfile, GameViewport, REFERENCE_VIEWPORT, display_
 from message_log import write_message
 from navigation.controller import ForegroundInput, scroll_controller, swipe_controller
 from task_control import active_session, task_time
-from telemetry import record_perf_sample
 
 ROOT = Path(__file__).resolve().parents[2]
 RESOURCE = ROOT / "resource"
@@ -165,11 +163,9 @@ class Runtime:
             session._allow_background = self.allow_background
             session.wait(allow_background=self.allow_background)
         self.frame_viewport = None
-        t0 = _wall_time.perf_counter()
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image if job.succeeded else None
-        elapsed_ms = (_wall_time.perf_counter() - t0) * 1000.0
         if session is not None and stop_on_bad_frame:
             viewport = session.validate_frame(frame)
         else:
@@ -180,7 +176,6 @@ class Runtime:
             session.evidence.remember_frame(normalized, generation)
         self.frame_viewport = viewport
         self._viewport_generation = generation
-        record_perf_sample("capture", elapsed_ms, frame_wh=viewport.frame_size)
         return normalized
 
     @property
@@ -429,9 +424,7 @@ class Runtime:
                 "expected": list(expected) if expected else [".*"],
             }
         }
-        t0 = _wall_time.perf_counter()
         detail = self.context.run_recognition("MaaPetit_Daily_OCR", image, override)
-        record_perf_sample("ocr", (_wall_time.perf_counter() - t0) * 1000.0)
         return _extract_ocr_hits(detail)
 
     def find_text(

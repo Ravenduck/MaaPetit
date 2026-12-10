@@ -34,7 +34,7 @@ use crate::commands::{
         get_cached_image_impl, load_resource_impl, override_pipeline_impl, post_click_impl,
         post_screencap_impl, run_task_impl, stop_task_impl,
     },
-    types::{AgentConfig, ControllerConfig, ControllerInfo, MaaState, TaskConfig},
+    types::{AgentConfig, ControllerConfig, MaaState, TaskConfig},
     utils::{emit_callback_event, emit_config_changed, emit_state_changed, normalize_path},
 };
 use crate::ws_broadcast::WsBroadcast;
@@ -1338,9 +1338,6 @@ struct StartTasksRequest {
     pi_envs: Option<std::collections::HashMap<String, String>>,
     #[serde(default)]
     reset_state: Option<bool>,
-    /// 当前 controller 描述，仅用于遥测埋点
-    #[serde(default)]
-    controller_info: Option<ControllerInfo>,
 }
 
 /// POST /api/maa/instances/:id/tasks/start
@@ -1407,7 +1404,6 @@ async fn handle_start_tasks(
         body.tcp_compat_mode.unwrap_or(false),
         body.pi_envs,
         body.reset_state.unwrap_or(true),
-        body.controller_info,
     )
     .await
     {

@@ -97,9 +97,9 @@ async function run(signal: AbortSignal) {
       translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
     state.registerEntryTaskName('MaaPetit_Fishing', '当前位置钓鱼');
     submitted = true;
-    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry: 'MaaPetit_Fishing', task_name: 'current_fishing', selected_task_id: INSTANCE_ID,
+    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry: 'MaaPetit_Fishing', selected_task_id: INSTANCE_ID,
       pipeline_override: generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
+    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs);
     ids.forEach((value) => state.registerTaskIdName(value, '当前位置钓鱼'));
     if (ids.length !== 1) throw new Error('钓鱼任务提交失败。');
     useFishingStore.setState({ status: 'fishing' });

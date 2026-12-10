@@ -37,7 +37,7 @@ def active_session():
 
 
 def active_clock():
-    """Return a non-blocking pause-adjusted clock for live telemetry.
+    """Return a non-blocking pause-adjusted clock for local session timing.
 
     Falls back explicitly to the plain monotonic clock when no task session is
     active, so callers that run outside the agent loop (for example the resident

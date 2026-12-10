@@ -1321,7 +1321,6 @@ class TestCoastalAIHelpers(unittest.TestCase):
             patch.object(cf_mod, "FishingVision", return_value=SimpleNamespace(bite_ready=True)),
             patch.object(cf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=True)),
             patch.object(cf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
-            patch.object(cf_mod, "CoastalSampleCollector", return_value=SimpleNamespace(submit=lambda *a, **kw: None)),
             patch.object(cf_mod, "FishingSessionTracker", return_value=SimpleNamespace(finish=lambda *a, **kw: None, fish_rarity={})),
             patch.object(action, "_pitch_to_top_down"),
             patch.object(cf_mod, "relative_camera", side_effect=lambda _c, dx, dy: (cam_c.append((dx, dy)), True)[1]),
@@ -1329,7 +1328,6 @@ class TestCoastalAIHelpers(unittest.TestCase):
             patch.object(cf_mod, "extend_ocean_with_surf", side_effect=lambda _f, oc, **_kw: oc),
             patch.object(cf_mod, "detect_ocean_side", side_effect=lambda _f, ocean_mask=None: "right" if (ocean_mask is close_oc) else None),
             patch.object(action, "_walk_guarded", side_effect=lambda _rt, _ad, keys, *_a, **_kw: walks_c.append(tuple(keys)) or "ocean"),
-            patch("telemetry.record_task_metrics"),
         ):
             action.run(object(), fake_argv)
         self.assertTrue(any(dy < 0 for _, dy in cam_c))
@@ -2117,7 +2115,6 @@ class TestCoastalAIHelpers(unittest.TestCase):
             patch.object(cf_mod, "FishingVision", return_value=SimpleNamespace(bite_ready=False, tool_tab_ready=False)),
             patch.object(cf_mod, "CoastalVision", return_value=SimpleNamespace(reticle_ready=False)),
             patch.object(cf_mod, "FoodVision", return_value=SimpleNamespace(ready=False)),
-            patch.object(cf_mod, "CoastalSampleCollector", return_value=SimpleNamespace(submit=lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not upload telemetry in shuttle test")))),
             patch.object(cf_mod, "DialogueDetector", return_value=SimpleNamespace(detect=lambda _f: None)),
             patch.object(cf_mod, "segment_open_ocean", return_value=right_oc),
             patch.object(cf_mod, "segment_coastal_scene", side_effect=_seg),

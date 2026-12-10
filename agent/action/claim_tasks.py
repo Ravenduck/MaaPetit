@@ -1419,51 +1419,22 @@ class AutoNavigateAction(CustomAction):
 
     def run(self, context, argv):
         from navigation.beacon_nav import BeaconNavigator, start_map_tracking, travel_to_bazaar
-        from telemetry import emit_event, record_task_metrics
 
         runtime = Runtime(context, allow_background=False)
         params = parse_custom_param(argv.custom_action_param)
         mode = str(params.get("mode") or "bazaar").strip().lower()
         custom_npc = str(params.get("npc_name") or "").strip()
-        started = wall_time.monotonic()
 
         if mode == "bazaar":
             ok = travel_to_bazaar(runtime)
-            record_task_metrics(mode="bazaar", reached=bool(ok))
-            emit_event(
-                "navigate_route",
-                {
-                    "mode": "bazaar",
-                    "outcome": "reached" if ok else ("stopped" if runtime.stopped else "failed"),
-                    "duration_s": round(max(0.0, wall_time.monotonic() - started), 1),
-                },
-            )
             return ok
 
         target_name = "艾莎莎尼" if mode == "aisashani" else (custom_npc or "艾莎莎尼")
         runtime.log(f"开始自动寻路寻找友邻「{target_name}」……")
         if not start_map_tracking(runtime, target_name, category="友邻"):
-            record_task_metrics(mode=mode, stage="map_track_failed")
-            emit_event(
-                "navigate_route",
-                {
-                    "mode": mode,
-                    "outcome": "stopped" if runtime.stopped else "map_track_failed",
-                    "duration_s": round(max(0.0, wall_time.monotonic() - started), 1),
-                },
-            )
             return False
         nav = BeaconNavigator(runtime)
         ok = nav.navigate_to(target_name, timeout_s=70.0)
-        record_task_metrics(mode=mode, reached=bool(ok))
-        emit_event(
-            "navigate_route",
-            {
-                "mode": mode,
-                "outcome": "reached" if ok else ("stopped" if runtime.stopped else "timeout"),
-                "duration_s": round(max(0.0, wall_time.monotonic() - started), 1),
-            },
-        )
         if ok:
             runtime.log(f"【自动寻路】已到达「{target_name}」身边。")
         else:

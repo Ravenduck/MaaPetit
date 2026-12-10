@@ -21,7 +21,7 @@ MaaPetit/
 |   |-- recognition/          # 自定义 UI 亮色/HSV 模板识别器（ui_template.py）
 |   |-- navigation/           # 3D 信标导航、M 图定位返海与平滑掉头伺服（5 个模块）
 |   |-- daily/                # 日常运行时封装、游戏日时钟与 UI 辅助
-|   `-- *.py                  # task_control、mouse_guard、ort_ctypes、视觉与遥测基础设施
+|   `-- *.py                  # task_control、mouse_guard、ort_ctypes、视觉与本地诊断基础设施
 |-- client/
 |   |-- src/                  # React 19 + TypeScript + Zustand 桌面与 Web 共用前端
 |   `-- src-tauri/            # Rust 宿主（mxu）、HDR WGC 色调映射控制器、Axum Web 服务

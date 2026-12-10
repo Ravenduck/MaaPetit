@@ -91,7 +91,7 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 
 ### Custom Actions (`@agent_action`)
 
-| Registration Name | Python Class | Source File | Flags / Telemetry | Responsibility |
+| Registration Name | Python Class | Source File | Flags | Responsibility |
 | --- | --- | --- | --- | --- |
 | `maapetit.start_game` | `StartGameAction` | `agent/action/start_game.py` | `stop_on_failure=True` | Launches official launcher/game, handles patches and login, aborts queue on failure |
 | `maapetit.close_game` | `CloseGameAction` | `agent/action/close_game.py` | Standard | Closes game window gracefully, with optional timeout force-kill |
@@ -107,17 +107,15 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 | `maapetit.bazaar_bridge_fishing` | `BazaarBridgeFishingAction` | `agent/action/bazaar_bridge_fishing.py` | Standard | Galactic Bazaar H-bridge patrol fishing with player-competition avoidance |
 | `maapetit.auto_cook` | `AutoCookAction` | `agent/action/cooking.py` | Standard | Continuous stovetop cooking with configurable ingredient quality range (`blue`/`purple`/`gold`) and confirmation modal handling |
 | `maapetit.exploration` | `ExplorationAction` | `agent/action/exploration.py` | Standard | Resident Assist background loop driving all 11 exploration helpers |
-| `maapetit.feature_settings` | `FeatureSettingsAction` | `agent/action/daily_config.py` | Telemetry-silent | No-op carrier action storing `pipeline_override` settings on `MaaPetit_FocusLost`, `MaaPetit_DisplayProfile`, and `MaaPetit_Assist_*` |
+| `maapetit.feature_settings` | `FeatureSettingsAction` | `agent/action/daily_config.py` | — | No-op carrier action storing `pipeline_override` settings on `MaaPetit_FocusLost`, `MaaPetit_DisplayProfile`, and `MaaPetit_Assist_*` |
 | `maapetit.daily_module` | `DailyModuleAction` | `agent/action/daily_tasks.py` | Standard | Dispatches single `[daily]` placeholder modules (`crop_market`, `galactic_bazaar`) |
-| `maapetit.game_key` | `GameKeyAction` | `agent/action/game_key.py` | Telemetry-silent | Resolves and sends configured logical game key actions |
-| `PressConfiguredKeyAction` | `PressConfiguredKeyAction` | `agent/action/game_key.py` | Telemetry-silent | Sends the key configured on `MaaPetit_Key_*` nodes in `game_keys.json` |
-| `LogMessageAction` | `LogMessageAction` | `agent/action/daily_config.py` | Telemetry-silent | Writes `message` to `message_log` via `MaaPetit_Daily_Message` |
+| `maapetit.game_key` | `GameKeyAction` | `agent/action/game_key.py` | — | Resolves and sends configured logical game key actions |
+| `PressConfiguredKeyAction` | `PressConfiguredKeyAction` | `agent/action/game_key.py` | — | Sends the key configured on `MaaPetit_Key_*` nodes in `game_keys.json` |
+| `LogMessageAction` | `LogMessageAction` | `agent/action/daily_config.py` | — | Writes `message` to `message_log` via `MaaPetit_Daily_Message` |
 | `DailyRoutineAction` | `DailyRoutineAction` | `agent/action/daily_tasks.py` | `stop_on_failure=True` | Orchestrator for the `[daily]` development placeholder (`MaaPetit_DailyRoutine`) |
-| `InspectUIAction` | `InspectUIAction` | `agent/action/daily_tasks.py` | Telemetry-silent | Captures tagged UI frames and OCR dumps for `inspect_daily_ui` (`developer` group) |
+| `InspectUIAction` | `InspectUIAction` | `agent/action/daily_tasks.py` | — | Captures tagged UI frames and OCR dumps for `inspect_daily_ui` (`developer` group) |
 
 > [!NOTE]
-> `agent/registration.py` also lists `"maapetit.daily_config"` in `_TELEMETRY_SILENT_ACTIONS` alongside `LogMessageAction`, `InspectUIAction`, `PressConfiguredKeyAction`, `maapetit.feature_settings`, and `maapetit.game_key` as a reserved silent name.
-
 ### Custom Recognition (`maapetit.ui_template`)
 
 `UITemplateRecognition` (`agent/recognition/ui_template.py`) performs brightness-thresholded or HSV color-filtered template matching via `cv2.matchTemplate(..., cv2.TM_CCORR_NORMED)` against assets inside `resource/image/`.

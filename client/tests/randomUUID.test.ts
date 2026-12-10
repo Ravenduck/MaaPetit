@@ -25,13 +25,15 @@ vi.mock('@/stores/appStore', () => ({
   useAppStore: {
     getState: () => ({
       devMode: false,
+      // A profile saved by an older release can still contain these preferences.
+      helpImproveSoftware: true,
+      helpImproveRouteTelemetry: true,
+      helpImproveCoastalSamples: true,
       projectInterface: {
         version: '0.2.2',
+        telemetry: { sentry: { coastal_sample_endpoint: 'https://example.invalid/collect' } },
         task: [{ name: 'fishing_coastal', entry: 'MaaPetit_CoastalFishing' }],
       },
-      helpImproveRouteTelemetry: false,
-      helpImproveCoastalSamples: false,
-      helpImproveBlessingStats: false,
       setMaaInitialized: vi.fn(),
     }),
   },
@@ -144,6 +146,9 @@ describe('randomUUID non-secure context compatibility', () => {
       { pi_envs: Record<string, string> },
     ];
     expect(endpoint).toBe('/maa/instances/inst-lan/tasks/start');
+    expect(body.pi_envs).not.toHaveProperty('PI_MAAPETIT_COASTAL_UPLOAD_URL');
+    expect(body.pi_envs).not.toHaveProperty('PI_MAAPETIT_COASTAL_SAMPLES');
+    expect(body.pi_envs).not.toHaveProperty('PI_MAAPETIT_ROUTE_TELEMETRY');
     const plan = JSON.parse(body.pi_envs.PI_MAAPETIT_RUN_PLAN) as {
       schema_version: number;
       id: string;

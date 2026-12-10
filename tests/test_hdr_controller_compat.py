@@ -162,7 +162,7 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
         self.assertFalse(fv_mod.is_hdr_tonemap_active(None))
         self.assertFalse(fv_mod.is_hdr_tonemap_active(_BrokenCtrl()))
 
-        with mock.patch("coastal_samples._is_windows_hdr_enabled", return_value=True):
+        with mock.patch("fishing_vision._is_windows_hdr_enabled", return_value=True):
             # Active GPU tonemap exempts HDR heartbeat even when OS DisplayConfig reports HDR.
             self.assertFalse(fv_mod._detect_windows_hdr_active(ctrl_on))
             # Inactive / missing / None preserves legacy OS HDR heartbeat fallback.
@@ -198,7 +198,7 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
                 return now["t"] < 1.8
 
             with (
-                mock.patch("coastal_samples._is_windows_hdr_enabled", return_value=True),
+                mock.patch("fishing_vision._is_windows_hdr_enabled", return_value=True),
                 mock.patch.object(fv_mod, "set_left_hold", side_effect=lambda _a, h, **_k: holds.append(h) or True),
             ):
                 fv_mod.run_reel_loop(
@@ -238,7 +238,7 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
         ctrl_bad_mon = SimpleNamespace(
             info={"type": "custom", "hwnd": 1, "hdr_tonemap": False, "hdr_monitor_active": 0}
         )
-        with mock.patch("coastal_samples._is_windows_hdr_enabled", return_value=True) as os_hdr:
+        with mock.patch("fishing_vision._is_windows_hdr_enabled", return_value=True) as os_hdr:
             self.assertFalse(fv_mod._detect_windows_hdr_active(ctrl_tm))
             self.assertFalse(fv_mod._detect_windows_hdr_active(ctrl_sdr_mon))
             os_hdr.assert_not_called()
@@ -246,7 +246,7 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
             self.assertTrue(fv_mod._detect_windows_hdr_active(ctrl_bad_mon))
             os_hdr.assert_called_once()
 
-        with mock.patch("coastal_samples._is_windows_hdr_enabled", return_value=False) as os_hdr:
+        with mock.patch("fishing_vision._is_windows_hdr_enabled", return_value=False) as os_hdr:
             self.assertTrue(fv_mod._detect_windows_hdr_active(ctrl_hdr_mon))
             os_hdr.assert_not_called()
 
@@ -285,7 +285,7 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
             return now["t"] < 1.8
 
         with (
-            mock.patch("coastal_samples._is_windows_hdr_enabled", return_value=True) as os_hdr,
+            mock.patch("fishing_vision._is_windows_hdr_enabled", return_value=True) as os_hdr,
             mock.patch.object(
                 fv_mod, "_detect_windows_hdr_active", wraps=fv_mod._detect_windows_hdr_active
             ) as spy_detect,
@@ -307,119 +307,6 @@ class TestHdrTonemapHeartbeatExemption(unittest.TestCase):
         os_hdr.assert_not_called()
         # Game on SDR/ACM monitor (while secondary display has HDR): no mid-reel heartbeat releases.
         self.assertEqual(holds.count(False), 1)
-
-
-class TestHdrTelemetryMetadata(unittest.TestCase):
-    """Verify `coastal_samples` records per-monitor `hdr` and `hdr_tonemap` when controller is passed."""
-
-    def test_collect_environment_metadata_per_monitor_and_fallback(self) -> None:
-        import coastal_samples as cs_mod
-
-        ctrl_dual_sdr = SimpleNamespace(
-            info={"type": "custom", "hwnd": 1, "hdr_monitor_active": False, "hdr_tonemap": False}
-        )
-        ctrl_tonemap = SimpleNamespace(
-            info={"type": "custom", "hwnd": 1, "hdr_monitor_active": True, "hdr_tonemap": True}
-        )
-        ctrl_legacy = SimpleNamespace(info={"type": "win32", "hwnd": 1})
-
-        with (
-            mock.patch.object(cs_mod, "_read_game_graphics_settings", return_value={"preset": 2}),
-            mock.patch.object(cs_mod, "_is_windows_hdr_enabled", return_value=True) as os_hdr,
-        ):
-            env_sdr = cs_mod.collect_environment_metadata(ctrl_dual_sdr)
-            self.assertEqual(env_sdr, {"gfx": {"preset": 2}, "hdr": False, "hdr_tonemap": False})
-            env_tm = cs_mod.collect_environment_metadata(controller=ctrl_tonemap)
-            self.assertEqual(env_tm, {"gfx": {"preset": 2}, "hdr": True, "hdr_tonemap": True})
-            os_hdr.assert_not_called()
-
-            # Native/None controller falls back to OS DisplayConfig without adding hdr_tonemap.
-            env_legacy = cs_mod.collect_environment_metadata(ctrl_legacy)
-            self.assertEqual(env_legacy, {"gfx": {"preset": 2}, "hdr": True})
-            env_none = cs_mod.collect_environment_metadata()
-            self.assertEqual(env_none, {"gfx": {"preset": 2}, "hdr": True})
-            self.assertEqual(os_hdr.call_count, 2)
-
-    def test_sample_collector_propagates_and_refreshes_hdr_metadata(self) -> None:
-        from pathlib import Path
-        import tempfile
-        import numpy as np
-        import coastal_samples as cs_mod
-
-        ctrl = SimpleNamespace(
-            info={"type": "custom", "hwnd": 1, "hdr_monitor_active": False, "hdr_tonemap": False}
-        )
-        captured_envs: list[dict] = []
-
-        class _ImmediateThread:
-            def __init__(self, target, args, **_kw):
-                self._target = target
-                self._args = args
-
-            def start(self):
-                captured_envs.append(dict(self._args[7]))
-
-        frame = np.zeros((180, 320, 3), dtype=np.uint8)
-        with (
-            tempfile.TemporaryDirectory() as td,
-            mock.patch.dict(
-                "os.environ",
-                {
-                    "PI_MAAPETIT_COASTAL_SAMPLES": "1",
-                    "PI_MAAPETIT_DEV_MODE": "0",
-                    "PI_MAAPETIT_COASTAL_UPLOAD_URL": "https://example.invalid/upload",
-                    "PI_MAAPETIT_APP_VERSION": "0.1.0",
-                },
-                clear=False,
-            ),
-            mock.patch.object(cs_mod, "_read_game_graphics_settings", return_value=None),
-            mock.patch.object(cs_mod, "_is_windows_hdr_enabled", return_value=True) as os_hdr,
-            mock.patch.object(cs_mod.threading, "Thread", _ImmediateThread),
-        ):
-            collector = cs_mod.CoastalSampleCollector(
-                mode="coastal", quota_path=Path(td) / "q.json", controller=ctrl
-            )
-            self.assertTrue(collector.submit(frame, "startup_ocean"))
-            # Simulate dragging window onto HDR monitor with tonemap active.
-            ctrl.info = {"type": "custom", "hwnd": 1, "hdr_monitor_active": True, "hdr_tonemap": True}
-            self.assertTrue(collector.submit(frame, "gold_fish"))
-            os_hdr.assert_not_called()
-
-        self.assertEqual(
-            captured_envs,
-            [
-                {"hdr": False, "hdr_tonemap": False},
-                {"hdr": True, "hdr_tonemap": True},
-            ],
-        )
-
-    def test_upload_masked_frame_embeds_hdr_tonemap(self) -> None:
-        import numpy as np
-        import coastal_samples as cs_mod
-
-        embedded: list[dict] = []
-        frame = np.full((180, 320, 3), 120, dtype=np.uint8)
-        with (
-            mock.patch.object(cs_mod, "diagnostic_image", return_value=(frame, (0, 0, 10, 10))),
-            mock.patch.object(cs_mod.cv2, "imencode", return_value=(True, np.array([1, 2, 3], dtype=np.uint8))),
-            mock.patch.object(
-                cs_mod,
-                "embed_sample_metadata",
-                side_effect=lambda raw, meta: embedded.append(meta) or b"",
-            ),
-        ):
-            cs_mod._upload_masked_frame(
-                "https://example.invalid/u",
-                frame,
-                "startup_ocean",
-                "day",
-                "0.1.0",
-                "abc123def456",
-                env_cache={"hdr": True, "hdr_tonemap": True},
-            )
-        self.assertEqual(len(embedded), 1)
-        self.assertIs(embedded[0]["env"]["hdr"], True)
-        self.assertIs(embedded[0]["env"]["hdr_tonemap"], True)
 
 
 if __name__ == "__main__":

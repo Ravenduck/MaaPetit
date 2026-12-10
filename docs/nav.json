@@ -194,8 +194,8 @@
           "file": "develop/architecture.md",
           "title": { "zh-cn": "系统架构", "en-us": "Architecture" },
           "description": {
-            "zh-cn": "桌面端 Tauri/React/Rust、HDR CustomController、Python Agent、Web 服务与遥测边界。",
-            "en-us": "Tauri/React/Rust client, HDR CustomController, Python Agent, web server, and telemetry boundaries."
+            "zh-cn": "桌面端 Tauri/React/Rust、HDR CustomController、Python Agent、Web 服务与本地诊断。",
+            "en-us": "Tauri/React/Rust client, HDR CustomController, Python Agent, web server, and local diagnostics."
           }
         },
         {

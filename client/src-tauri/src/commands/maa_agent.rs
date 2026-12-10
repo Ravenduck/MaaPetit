@@ -19,7 +19,7 @@ use maa_framework::agent_client::AgentClient;
 use maa_framework::resource::Resource;
 use maa_framework::tasker::Tasker;
 
-use super::types::{AgentConfig, ControllerInfo, MaaState, TaskConfig};
+use super::types::{AgentConfig, MaaState, TaskConfig};
 use super::utils::{emit_callback_event, get_logs_dir, handle_task_callback, normalize_path};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -949,7 +949,6 @@ pub async fn start_tasks_impl(
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
     reset_state: bool,
-    controller_info: Option<ControllerInfo>,
 ) -> Result<Vec<i64>, String> {
     info!("start_tasks_impl called");
 
@@ -1033,10 +1032,7 @@ pub async fn start_tasks_impl(
             // 添加 Context Sink，用于接收 Node 级别的通知（包含 focus 消息）
             debug!("[start_tasks] Adding tasker context sink...");
             let app_handle = app.clone();
-            let inst_id_for_ctx_sink = instance_id.clone();
             t.add_context_sink(move |msg, detail| {
-                // 遥测：把失败节点挂到任务 Span 下，形成失败链路
-                super::telemetry::on_node_event(&inst_id_for_ctx_sink, msg, detail);
                 emit_callback_event(&app_handle, msg, detail);
             })
             .map_err(|e| e.to_string())?;
@@ -1211,7 +1207,7 @@ pub async fn start_tasks_impl(
         debug!("[start_tasks] No agent configs, skipping agent setup");
     };
 
-    // 提交前再次确认未被取消，避免向已停止的实例创建遥测事务或提交任务
+    // 提交前再次确认未被取消，避免向已停止的实例提交任务
     {
         let instances = maa_state.instances.lock().map_err(|e| e.to_string())?;
         let valid = matches!(
@@ -1224,16 +1220,6 @@ pub async fn start_tasks_impl(
             let _ = stop_agent_impl(maa_state, &instance_id);
             return Err("MXU_PRE_ACTION_CANCELLED".to_string());
         }
-    }
-
-    // 遥测：整批运行开始（仅首批；追加批次沿用已有 Transaction）
-    // 必须在 post_task 之前，否则首个任务的开始回调会早于 Transaction 创建、丢掉它的 Span
-    if reset_state {
-        let task_names: Vec<String> = tasks
-            .iter()
-            .map(|task| task.task_name.clone().unwrap_or_else(|| task.entry.clone()))
-            .collect();
-        super::telemetry::on_run_start(&instance_id, &task_names, controller_info.as_ref());
     }
 
     debug!("[start_tasks] Submitting {} tasks...", tasks.len());
@@ -1250,8 +1236,6 @@ pub async fn start_tasks_impl(
         let instance = instances
             .get_mut(&instance_id)
             .ok_or("Instance not found")?;
-        // 持锁提交，确保任务开始回调不会早于遥测元数据登记，且遵循 instances -> RUNS 锁顺序
-        let mut telemetry_posting = super::telemetry::begin_posting(&instance_id);
         if reset_state {
             // 首批：重置任务运行状态
             instance.task_ids.clear();
@@ -1280,16 +1264,6 @@ pub async fn start_tasks_impl(
                         state.mappings.insert(job.id, sel_id.clone());
                         state.statuses.insert(sel_id.clone(), "pending".to_string());
                     }
-                    if let Some(posting) = telemetry_posting.as_mut() {
-                        posting.register(
-                            job.id,
-                            super::telemetry::TaskMeta {
-                                // 缺少 interface 任务名时退回 entry，保证 Span 有可读的名字
-                                name: task.task_name.clone().unwrap_or_else(|| task.entry.clone()),
-                                options: task.options.clone().unwrap_or_default(),
-                            },
-                        );
-                    }
                     debug!(
                         "[start_tasks] Task {} submitted successfully, task_id: {}",
                         idx, job.id
@@ -1314,7 +1288,6 @@ pub async fn start_tasks_impl(
             instance.task_ids.extend(task_ids);
         }
         debug!("[start_tasks] TaskRunState updated");
-        drop(telemetry_posting);
     }
 
     // 通知所有客户端：任务已启动，需刷新运行时状态
@@ -1340,7 +1313,6 @@ pub async fn maa_start_tasks(
     tcp_compat_mode: bool,
     pi_envs: Option<HashMap<String, String>>,
     reset_state: Option<bool>,
-    controller_info: Option<ControllerInfo>,
 ) -> Result<Vec<i64>, String> {
     start_tasks_impl(
         app,
@@ -1352,7 +1324,6 @@ pub async fn maa_start_tasks(
         tcp_compat_mode,
         pi_envs,
         reset_state.unwrap_or(true),
-        controller_info,
     )
     .await
 }

@@ -130,9 +130,9 @@ async function run(status: Status, label: string, entry: string, params: Record<
       translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
     state.registerEntryTaskName(entry, label);
     submitted = true;
-    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry, task_name: taskName, selected_task_id: INSTANCE_ID,
+    const ids = await maaService.startTasks(INSTANCE_ID, [{ entry, selected_task_id: INSTANCE_ID,
       pipeline_override: JSON.stringify([...override, { [entry]: { custom_action_param: params } }]) }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, { name: controller.name, type: controller.type });
+    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs);
     ids.forEach((value) => state.registerTaskIdName(value, label));
     if (ids.length !== 1) throw new Error(`${label}提交失败。`);
     useRouteStudioStore.setState({ status });

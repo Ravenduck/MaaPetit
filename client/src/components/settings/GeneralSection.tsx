@@ -6,7 +6,6 @@ import {
   BrushCleaning,
   Check,
   ChevronDown,
-  HeartHandshake,
   ListChecks,
   Maximize2,
   Play,
@@ -18,7 +17,6 @@ import {
 
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isTelemetryBlockedByBuild } from '@/services/telemetryService';
 import { defaultAddTaskPanelHeight, defaultWindowSize } from '@/types/config';
 import { isTauri } from '@/utils/paths';
 import { SwitchButton } from '@/components/FormControls';
@@ -48,12 +46,6 @@ export function GeneralSection() {
     autoStartRemovedInstanceName,
     autoClearLogsOnLaunch,
     setAutoClearLogsOnLaunch,
-    helpImproveSoftware,
-    helpImproveRouteTelemetry,
-    helpImproveCoastalSamples,
-    setHelpImproveSoftware,
-    setHelpImproveRouteTelemetry,
-    setHelpImproveCoastalSamples,
     projectInterface,
   } = useAppStore(
     useShallow((state) => ({
@@ -78,18 +70,9 @@ export function GeneralSection() {
       autoStartRemovedInstanceName: state.autoStartRemovedInstanceName,
       autoClearLogsOnLaunch: state.autoClearLogsOnLaunch,
       setAutoClearLogsOnLaunch: state.setAutoClearLogsOnLaunch,
-      helpImproveSoftware: state.helpImproveSoftware,
-      helpImproveRouteTelemetry: state.helpImproveRouteTelemetry,
-      helpImproveCoastalSamples: state.helpImproveCoastalSamples,
-      setHelpImproveSoftware: state.setHelpImproveSoftware,
-      setHelpImproveRouteTelemetry: state.setHelpImproveRouteTelemetry,
-      setHelpImproveCoastalSamples: state.setHelpImproveCoastalSamples,
       projectInterface: state.projectInterface,
     })),
   );
-
-  // 调试 / 开发版本禁用遥测开关（不可开启）
-  const telemetryBlocked = isTelemetryBlockedByBuild(projectInterface);
 
   // 开机自启动状态（直接从 Tauri 插件查询，不走 store）
   const [autoStartEnabled, setAutoStartEnabled] = useState(false);
@@ -392,74 +375,6 @@ export function GeneralSection() {
             </div>
           </div>
           <SwitchButton value={confirmBeforeDelete} onChange={(v) => setConfirmBeforeDelete(v)} />
-        </div>
-      </div>
-
-      {/* ⑧ 帮助改进软件（三个独立子开关） */}
-      <div className="bg-bg-secondary rounded-xl p-4 border border-border space-y-4">
-        <div className="flex items-center gap-3">
-          <HeartHandshake className="w-5 h-5 text-accent" />
-          <div>
-            <span className="font-medium text-text-primary">
-              {t('settings.helpImproveSoftware')}
-            </span>
-            {telemetryBlocked && (
-              <p className="text-xs text-text-muted mt-0.5">
-                {t('settings.helpImproveSoftwareDisabledHint')}
-              </p>
-            )}
-          </div>
-        </div>
-
-        {/* 1. 错误与运行诊断 */}
-        <div className="flex items-center justify-between pt-3 border-t border-border">
-          <div className="pr-4">
-            <span className="text-sm font-medium text-text-primary">
-              {t('settings.helpImproveDiagnostics')}
-            </span>
-            <p className="text-xs text-text-muted mt-0.5">
-              {t('settings.helpImproveDiagnosticsHint')}
-            </p>
-          </div>
-          <SwitchButton
-            value={telemetryBlocked ? false : helpImproveSoftware}
-            disabled={telemetryBlocked}
-            onChange={(v) => setHelpImproveSoftware(v)}
-          />
-        </div>
-
-        {/* 2. 路线与坐标调优 */}
-        <div className="flex items-center justify-between pt-3 border-t border-border">
-          <div className="pr-4">
-            <span className="text-sm font-medium text-text-primary">
-              {t('settings.helpImproveRouteTelemetry')}
-            </span>
-            <p className="text-xs text-text-muted mt-0.5">
-              {t('settings.helpImproveRouteTelemetryHint')}
-            </p>
-          </div>
-          <SwitchButton
-            value={telemetryBlocked ? false : helpImproveRouteTelemetry}
-            disabled={telemetryBlocked}
-            onChange={(v) => setHelpImproveRouteTelemetry(v)}
-          />
-        </div>
-
-        {/* 3. 海岸与天气视觉采样 */}
-        <div className="flex items-center justify-between pt-3 border-t border-border">
-          <div className="pr-4">
-            <span className="text-sm font-medium text-text-primary">
-              {t('settings.helpImproveCoastalSamples')}
-            </span>
-            <p className="text-xs text-text-muted mt-0.5">
-              {t('settings.helpImproveCoastalSamplesHint')}
-            </p>
-          </div>
-          <SwitchButton
-            value={telemetryBlocked ? false : helpImproveCoastalSamples}
-            disabled={telemetryBlocked}
-            onChange={(v) => setHelpImproveCoastalSamples(v)}
-          />
         </div>
       </div>
 

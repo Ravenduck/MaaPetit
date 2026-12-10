@@ -19,7 +19,6 @@ from daily.runtime import Executors
 from diagnostics import save_image
 from file_io import write_json
 from registration import agent_action
-from telemetry import emit_event, record_task_metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -62,50 +61,32 @@ class DailyRoutineAction(CustomAction):
         done_count = 0
         skipped_count = 0
         warn_count = 0
-        module_statuses: dict[str, str] = {}
+        for module_id in modules:
+            if runtime.stopped:
+                runtime.log("检测到停止请求，日常一条龙提前结束。")
+                return False
+            label, runner = MODULE_REGISTRY[module_id]
+            if skip_completed and is_module_completed_today(module_id, day_key):
+                runtime.log(f"【{label}】今日（{day_key} 06:00 后）已完成，自动跳过。")
+                skipped_count += 1
+                continue
+            try:
+                result = runner(runtime, params)
+            except Exception as error:
+                runtime.diagnostic(f"daily_{module_id}", str(error))
+                runtime.log(f"【{label}】执行异常：{error}，将继续下一项。")
+                record_module_result(module_id, "failed", str(error), day_key=day_key)
+                warn_count += 1
+                continue
 
-        try:
-            for module_id in modules:
-                if runtime.stopped:
-                    runtime.log("检测到停止请求，日常一条龙提前结束。")
-                    return False
-                label, runner = MODULE_REGISTRY[module_id]
-                if skip_completed and is_module_completed_today(module_id, day_key):
-                    runtime.log(f"【{label}】今日（{day_key} 06:00 后）已完成，自动跳过。")
-                    skipped_count += 1
-                    module_statuses[module_id] = "skipped"
-                    continue
-                try:
-                    result = runner(runtime, params)
-                except Exception as error:
-                    runtime.diagnostic(f"daily_{module_id}", str(error))
-                    runtime.log(f"【{label}】执行异常：{error}，将继续下一项。")
-                    record_module_result(module_id, "failed", str(error), day_key=day_key)
-                    warn_count += 1
-                    module_statuses[module_id] = "failed"
-                    continue
-
-                module_statuses[module_id] = str(result.status)
-                if result.status == "done":
-                    done_count += 1
-                    record_module_result(module_id, "done", result.summary, day_key=day_key)
-                elif result.status == "skipped":
-                    skipped_count += 1
-                else:
-                    warn_count += 1
-                runtime.log(f"【{result.label}】{result.summary}")
-        finally:
-            record_task_metrics(done=done_count, skipped=skipped_count, warn=warn_count, total=len(modules))
-            if module_statuses:
-                emit_event(
-                    "daily_summary",
-                    {
-                        "modules": module_statuses,
-                        "done": done_count,
-                        "skipped": skipped_count,
-                        "warn": warn_count,
-                    },
-                )
+            if result.status == "done":
+                done_count += 1
+                record_module_result(module_id, "done", result.summary, day_key=day_key)
+            elif result.status == "skipped":
+                skipped_count += 1
+            else:
+                warn_count += 1
+            runtime.log(f"【{result.label}】{result.summary}")
 
         runtime.log(
             f"《星布谷地》日常一条龙结束：完成 {done_count} 项，跳过 {skipped_count} 项，待校准/异常 {warn_count} 项。"
