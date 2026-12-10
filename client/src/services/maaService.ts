@@ -1,3 +1,4 @@
+import { taskChoice } from './panelPolicy';
 // MaaFramework 服务层
 // 封装 Tauri 命令调用，提供前端友好的 API
 
@@ -413,13 +414,9 @@ export const maaService = {
       pipelineOverride,
     );
     if (!isTauri()) {
-      const result = await apiPost<{ taskIds: number[] }>(
-        `/maa/instances/${instanceId}/tasks/run`,
-        [{ entry, pipeline_override: pipelineOverride, selected_task_id: selectedTaskId }],
-      );
-      const taskId = result.taskIds[0] ?? 0;
-      log.info('任务已提交 (HTTP), taskId:', taskId);
-      return taskId;
+      const task = useAppStore.getState().instances.find(i => i.id === instanceId)?.selectedTasks.find(t => t.id === selectedTaskId);
+      if (!task || !projectInterface) throw new Error('任务已不存在');
+      return apiPost<number>('/panel/control', { action: 'append', instance: instanceId, task: taskChoice(projectInterface, task) });
     }
     const taskId = await invoke<number>('maa_run_task', {
       instanceId,
@@ -481,20 +478,14 @@ export const maaService = {
       ', override:',
       pipelineOverride,
     );
-    const success = isTauri()
-      ? await invoke<boolean>('maa_override_pipeline', {
-          instanceId,
-          taskId,
-          pipelineOverride,
-        })
-      : (
-          await apiPost<{ success: boolean }>(
-            `/maa/instances/${instanceId}/tasks/${taskId}/pipeline`,
-            {
-              pipelineOverride,
-            },
-          )
-        ).success;
+    if (!isTauri()) {
+      const state = useAppStore.getState();
+      const selectedId = state.maaTaskIdMapping[instanceId]?.[taskId];
+      const task = state.instances.find(i => i.id === instanceId)?.selectedTasks.find(t => t.id === selectedId);
+      if (!task || !state.projectInterface) throw new Error('任务已不存在');
+      return apiPost<boolean>('/panel/control', { action: 'update', instance: instanceId, job: taskId, task: taskChoice(state.projectInterface, task) });
+    }
+    const success = await invoke<boolean>('maa_override_pipeline', { instanceId, taskId, pipelineOverride });
     log.info('覆盖 Pipeline 结果:', success);
     return success;
   },
@@ -544,6 +535,7 @@ export const maaService = {
     piEnvs?: Record<string, string>,
     logRedactSecrets?: string[],
   ): Promise<number[]> {
+    if (!isTauri()) throw new Error('请通过面板任务列表启动任务');
     const { devMode, projectInterface } = useAppStore.getState();
     const hasDeveloperTask = tasks.some((task) => task.entry === ROUTE_TEST_ENTRY ||
       isDeveloperTask(projectInterface?.task.find((def) => def.entry === task.entry)));
@@ -587,20 +579,6 @@ export const maaService = {
         ', tcpCompatMode:',
         tcpCompatMode,
       );
-    }
-    if (!isTauri()) {
-      const result = await apiPost<{ taskIds: number[] }>(
-        `/maa/instances/${instanceId}/tasks/start`,
-        {
-          tasks,
-          agent_configs: agentConfigs && agentConfigs.length > 0 ? agentConfigs : null,
-          cwd: cwd || null,
-          tcp_compat_mode: tcpCompatMode || false,
-          pi_envs: agentConfigs && agentConfigs.length > 0 && piEnvs ? piEnvs : null,
-        },
-      );
-      log.info('任务已提交 (HTTP), taskIds:', result.taskIds);
-      return result.taskIds;
     }
     const hasAgent = (agentConfigs?.length ?? 0) > 0;
     const taskIds = await invoke<number[]>('maa_start_tasks', {
@@ -860,10 +838,7 @@ export const maaService = {
    * @returns 如果成功启动新进程会退出当前进程，否则返回错误信息
    */
   async restartAsAdmin(): Promise<void> {
-    if (!isTauri()) {
-      await apiPost('/system/restart-as-admin');
-      return;
-    }
+    if (!isTauri()) throw new Error('请在桌面端操作');
     await invoke('restart_as_admin');
   },
 

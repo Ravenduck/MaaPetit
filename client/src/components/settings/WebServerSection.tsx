@@ -29,7 +29,13 @@ export function WebServerSection() {
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const [portInput, setPortInput] = useState(String(configuredPort));
   const [webServerPort, setWebServerPort] = useState<number>(0);
-  const [lanIp, setLanIp] = useState<string | null>(null);
+  const [code, setCode] = useState('');
+  const [notice, setNotice] = useState('');
+  useEffect(() => {
+    if (!code) return;
+    const timer = setTimeout(() => setCode(''), 120000);
+    return () => clearTimeout(timer);
+  }, [code]);
 
   useEffect(() => {
     setPortInput(String(configuredPort));
@@ -40,12 +46,7 @@ export function WebServerSection() {
       if (isTauri()) {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
-          const [port, localIp] = await Promise.all([
-            invoke<number>('get_web_server_port'),
-            invoke<string | null>('get_local_lan_ip'),
-          ]);
-          setWebServerPort(port);
-          setLanIp(localIp);
+          setWebServerPort(await invoke<number>('get_web_server_port'));
         } catch {}
       } else {
         // 浏览器环境：从当前 URL 推导端口
@@ -64,8 +65,7 @@ export function WebServerSection() {
     // Tauri 桌面端直连后端
     if (!webServerPort) return null;
 
-    const host = allowLanAccess ? lanIp || 'localhost' : 'localhost';
-    return `http://${host}:${webServerPort}`;
+    return `http://localhost:${webServerPort}`;
   })();
 
   const handleLanAccessToggle = useCallback(
@@ -121,6 +121,21 @@ export function WebServerSection() {
     }
   }, [webServerAddress]);
 
+  if (!isTauri()) return <section id="section-webserver">{t('webserver.desktopSettings')}</section>;
+  const pairing = async (revoke: boolean) => {
+    try {
+      const { invoke } = await import('@tauri-apps/api/core');
+      if (revoke) {
+        await invoke('revoke_web_sessions');
+        setCode('');
+        setNotice(t('webserver.revoked'));
+      } else {
+        setCode(await invoke<string>('web_pairing_code'));
+        setNotice('');
+      }
+    } catch (err) { setNotice(String(err)); }
+  };
+
   return (
     <section id="section-webserver" className="space-y-4 scroll-mt-4">
       <h2 className="text-sm font-semibold text-text-primary uppercase tracking-wider flex items-center gap-2">
@@ -143,6 +158,13 @@ export function WebServerSection() {
           </div>
         )}
 
+        {webServerPort > 0 && <div className="space-y-2 text-sm">
+          <div className="flex flex-wrap gap-4">
+            <button className="text-accent" onClick={() => void pairing(false)}>{t('webserver.generateCode')}</button>
+            <button onClick={() => void pairing(true)}>{t('webserver.revoke')}</button>
+          </div>
+          <output aria-live="polite" className="font-mono select-all">{code || notice}</output>
+        </div>}
         {/* 启用 Web 服务器 */}
         <div
           className={clsx('flex items-center justify-between', {

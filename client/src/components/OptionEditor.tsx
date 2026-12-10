@@ -1,3 +1,4 @@
+import { isTauri } from '@/utils/paths';
 import {
   useState,
   useMemo,
@@ -483,6 +484,13 @@ export function OptionEditor({
   const [localCollapsed, setLocalCollapsed] = useState(false);
 
   if (!optionDef) return null;
+  if (!isTauri()) {
+    const allowsText = optionKey === 'Redeem_Codes' || optionKey === 'Nav_CustomNpc';
+    disabled ||= globalScope || isMxuOption || optionDef.type === 'hotkey' ||
+      (optionDef.type === 'input' && !optionDef.inputs.every(input =>
+        !input.password && (!input.input_type || input.input_type === 'text') &&
+        (input.pipeline_type === 'int' || allowsText)));
+  }
 
   // 全局作用域下顶层值取自 globalOptionValues；否则用传入的 value
   const effectiveValue = globalScope ? (value ?? globalOptionValues[optionKey]) : value;

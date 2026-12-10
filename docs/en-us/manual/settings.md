@@ -43,10 +43,21 @@ Configure client shortcuts under **Settings -> Hotkeys**:
 ## General & Local Web Server (`12701`)
 
 - **Startup & Tray** (`Settings -> General`): Configure **Minimize to tray on close**, **Launch at startup**, **Auto-execute on startup** (with optional **Also auto-execute on manual launch**), **Show Option Preview**, **Confirm delete actions**, **Clear Log Panel on Launch**, **Run Result Webhook**, **HDR Capture Compatibility (Windows)** (see [Connection, Display & HDR](connection.md)), and **Reset Window Layout**.
-- **Web Server** (`Settings -> Web Server`): MaaPetit embeds a local HTTP and WebSocket server that is **disabled by default**. Enable it manually in Settings when needed; once enabled, it listens on port **`12701`** by default (stepping up to `12702+` if `12701` is busy) and binds to `127.0.0.1`. Turning on **Allow LAN Access** binds `0.0.0.0` (restart required) so you can view live logs, inspect fishing statistics, and start or stop tasks from a phone or another browser on your local network.
+- **Pair a browser.** Enable Web Server on the desktop and restart MaaPetit. Open the local address shown in Settings. Generate a pairing code on the desktop and enter it in the browser. A code expires after two minutes, five unsuccessful attempts, or one successful exchange. Pair each browser separately.
+- **Manage sessions.** Sessions expire after eight hours. Revoke all sessions from the desktop settings or restart the app to disconnect browsers, including live WebSocket streams.
+- **Task controls.** The panel supports logs, screenshots, queues, schedules, start, stop, append and pending-task updates. Configure executable paths, launch arguments, pre-actions, global options and developer tasks on the desktop. The desktop builds and executes each approved task using its installed definitions.
+- **Connect from another device.** Enable Allow LAN Access and restart MaaPetit. Run an HTTPS reverse proxy on the same computer. Preserve the public Host, overwrite the forwarded scheme and forward WebSocket upgrades. The application binds to loopback. Use the actual port shown in Settings if the default 12701 is occupied.
 
-> [!CAUTION]
-> The local Web Server is intended for trusted home networks only and does not add an external password layer. Keep **Allow LAN Access** disabled on public Wi-Fi and never expose port `12701` directly to the public internet.
+For example, resolve the following hostname to the desktop's LAN address, trust the Caddy instance's local CA on each client, and open `https://maapetit.home.arpa` to pair. Limit access to the proxy to the intended LAN.
+
+```caddyfile
+maapetit.home.arpa {
+    tls internal
+    reverse_proxy 127.0.0.1:12701 {
+        header_up X-Forwarded-Proto https
+    }
+}
+```
 
 ## Online Incremental Updates & Proxy
 

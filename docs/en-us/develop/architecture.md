@@ -73,10 +73,11 @@ Standard 8-bit window capture blows out highlights and shifts UI template colors
 
 `hdrCaptureMode` (`auto` by default, `force`, or `off`) is desktop-only (`isTauri()`); switching between `off` and `auto`/`force` requires reconnecting, whereas `hdrBrightness` (`50%` to `150%`, step `5%`) updates an atomic multiplier live without reconnecting. On the Python side, `fishing_vision.py` recognizes `custom+hwnd` controller metadata and exempt Windows Graphics Capture border pixels properly.
 
-### Axum Web Server (`src/web_server.rs`, `src/ws_broadcast.rs`)
+### Axum web panel
 
-- **Port & binding**: defaults to `DEFAULT_PORT = 12701` (probing `12702..` if busy). Binds `127.0.0.1` by default, or `0.0.0.0` when `allowLanAccess` is enabled; changing port or LAN binding requires restarting the application.
-- **Endpoints**: serves the compiled frontend SPA alongside `/ws` (WebSocket state, log, and frame stream), `/interface`, `/account-state`, `/fishing-stats`, `/logs`, `/heartbeat`, `/maa/state`, `/maa/devices`, `/maa/windows`, and `/maa/instances/:id/*` for instance queue control and live screenshots from phones or LAN browsers.
+The optional server listens on loopback. A browser exchanges a desktop-issued single-use code at `/api/pair`. All other API routes, including screenshots, configuration, logs and WebSocket upgrades, require a session. LAN clients connect through an HTTPS reverse proxy on the same computer. Revocation and expiry close live streams.
+
+`POST /api/panel/control` carries task selections and constrained profile changes. The main desktop window validates them against the installed definitions and saved profiles, then uses the existing desktop task handlers. Executable paths, arguments and pipelines are resolved on the desktop. [Deployment and pairing instructions](../manual/settings.md)
 
 ## Python 3.12 Agent Core (`agent/`)
 

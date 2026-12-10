@@ -1,3 +1,7 @@
+import { flushSaveConfigAsync, hasPendingConfigSave } from '@/stores/appStore';
+import { waitForPanelSave } from '@/services/configService';
+import { taskChoice } from '@/services/panelPolicy';
+import { apiPost } from '@/utils/backendApi';
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -411,6 +415,17 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       if (tasksToRun.length === 0) {
         if (singleTaskId || startFromTaskId) return failStart(t('taskList.autoConnect.taskNotFound'));
         return failStart(t('dashboard.noEnabledTasks'));
+      }
+
+      if (!isTauri()) {
+        if (!projectInterface) return failStart('缺少任务定义');
+        try {
+          if (hasPendingConfigSave() && !await flushSaveConfigAsync()) return failStart('任务组保存失败');
+          if (!await waitForPanelSave()) return failStart('请刷新面板以同步任务组');
+          return await apiPost<StartOutcome>('/panel/control', {
+            action: 'start', instance: targetId, tasks: tasksToRun.map(t => taskChoice(projectInterface, t)),
+          });
+        } catch (err) { return failStart(String(err)); }
       }
 
       // 检查是否正在运行
@@ -1583,6 +1598,7 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
    * handleStartStop 和 handleStopTasks 共用此逻辑以保持行为一致。
    */
   const performStop = async (targetInstanceId: string): Promise<boolean> => {
+    if (!isTauri()) return apiPost<boolean>('/panel/control', { action: 'stop', instance: targetInstanceId });
     if (isStopping) return false;
     setIsStopping(true);
     let keepStoppingForPreAction = false;
@@ -1611,6 +1627,21 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
       }
     }
   };
+
+  const panelStop = useRef(performStop);
+  panelStop.current = performStop;
+  useEffect(() => {
+    if (!isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+    void import('@/services/panelControl').then(async ({ listenForPanelRequests }) => {
+      if (!active) return;
+      const off = await listenForPanelRequests(id => panelStop.current(id));
+      if (active) unlisten = off;
+      else off();
+    }).catch(err => log.error('Web panel listener:', err));
+    return () => { active = false; unlisten?.(); };
+  }, []);
 
   const handleStartStop = async (skipPreflight = false) => {
     if (!instance) return;
@@ -1646,7 +1677,8 @@ export function Toolbar({ showAddPanel, onToggleAddPanel, className }: ToolbarPr
         // 检查是否需要管理员权限
         const needsElevation = await checkPermissionRequired();
         if (needsElevation) {
-          setShowPermissionModal(true);
+          if (isTauri()) setShowPermissionModal(true);
+          else setAutoConnectError(t('webserver.elevateDesktop'));
           return;
         }
 

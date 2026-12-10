@@ -4,7 +4,9 @@ pub mod mouse_guard;
 mod mxu_actions;
 pub mod screenshot_service;
 mod tray;
+mod web_auth;
 mod web_server;
+mod web_tasks;
 pub mod ws_broadcast;
 
 use commands::{AppConfigState, MaaState};
@@ -360,6 +362,10 @@ pub fn run() {
             commands::system::get_arch,
             commands::system::get_os,
             commands::system::get_system_info,
+            web_server::web_pairing_code,
+            web_server::revoke_web_sessions,
+            web_tasks::web_task_accept,
+            web_tasks::web_task_result,
             commands::system::get_web_server_port,
             commands::system::get_local_lan_ip,
             commands::system::get_webview2_dir,

@@ -30,7 +30,8 @@ import {
   loadConfigFromStorage,
   consumeSelfSave,
   consumeConfigRecoveryNotice,
-  markSelfSave,
+  savePanelBeforeUnload,
+  rememberImportedPanelConfig,
   resolveI18nText,
   maaService,
   stopInstanceTasksAndExitApp,
@@ -61,7 +62,7 @@ async function getGlobalShortcut() {
   return _globalShortcutModule;
 }
 import { loggers } from '@/utils/logger';
-import { setBackendPort, getApiBase, apiGet } from '@/utils/backendApi';
+import { getApiBase, apiGet } from '@/utils/backendApi';
 import { getAllLogsFromBackend, type LogEntryDto } from '@/utils/logStdout';
 import { cleanupExpiredLogs, cleanupOrphanCache, trimLogBudgets } from '@/utils/logRetention';
 import { useMaaCallbackLogger, useMaaAgentLogger } from '@/utils/useMaaCallbackLogger';
@@ -617,6 +618,7 @@ function App() {
       // 应用配置
       if (config.instances.length > 0) {
         importConfig(config);
+        if (!isTauri()) rememberImportedPanelConfig(config);
       }
 
       // 应用保存的窗口大小和位置
@@ -836,14 +838,7 @@ function App() {
         initializeExploration(useAppStore.getState().explorationEnabled);
       }
 
-      // 浏览器环境：设置后端直连端口并建立 WebSocket 连接
-      if (!isTauri() && result.webServerPort) {
-        setBackendPort(result.webServerPort);
-        wsService.setServerPort(result.webServerPort);
-        wsService.connect();
-      } else if (!isTauri()) {
-        wsService.connect();
-      }
+      if (!isTauri()) wsService.connect();
 
       // 检查是否缺少 VC++ 运行库
       checkVCRedistMissing();
@@ -1108,25 +1103,8 @@ function App() {
           flushSaveConfig();
         }
       } else {
-        // 浏览器环境：仅在存在未落盘防抖修改时才用 sendBeacon / keepalive 刷盘，
-        // 避免单纯刷新或关闭网页用旧内存快照覆盖桌面端配置并触发全局广播
         const config = flushPendingConfig();
-        if (!config) return;
-        const payload = JSON.stringify(config);
-        const url = `${getApiBase()}/config`;
-        const blob = new Blob([payload], { type: 'application/json' });
-        markSelfSave();
-        const sent = navigator.sendBeacon?.(url, blob) ?? false;
-        if (!sent) {
-          void fetch(url, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: payload,
-            keepalive: true,
-          }).catch(() => {
-            // 页面即将关闭，此处无法可靠恢复，静默忽略即可
-          });
-        }
+        if (config) savePanelBeforeUnload(config);
       }
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
@@ -1177,6 +1155,7 @@ function App() {
         }
         if (config) {
           useAppStore.getState().importConfig(config, { preserveLocalState: true });
+          if (!isTauri()) rememberImportedPanelConfig(config);
           log.info(isTauri() ? '配置已从磁盘重新同步' : '配置已从后端重新同步');
         }
         // importConfig 后立即从后端刷新真实运行时状态

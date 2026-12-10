@@ -3,7 +3,9 @@ import { defaultConfig, isValidMxuConfig } from '@/types/config';
 import { loggers } from '@/utils/logger';
 import { parseJsonc, parseJsoncStrict } from '@/utils/jsonc';
 import { joinPath, isTauri, getCacheDir } from '@/utils/paths';
-import { apiGet, apiPut } from '@/utils/backendApi';
+import { projectInstance, type PanelChange } from './panelPolicy';
+import { useAppStore } from '@/stores/appStore';
+import { apiGet, apiPost } from '@/utils/backendApi';
 
 const log = loggers.config;
 
@@ -24,6 +26,69 @@ export function consumeSelfSave(): boolean {
     return true;
   }
   return false;
+}
+
+let panelConfig: MxuConfig | null = null;
+export function rememberPanelConfig(config: MxuConfig) {
+  panelConfig = structuredClone(config);
+}
+
+// Both desktop and browser restore defaults and migrate legacy tasks during import.
+export function rememberImportedPanelConfig(config: MxuConfig) {
+  if (!panelConfig) return;
+  rememberPanelConfig({ ...config, instances: useAppStore.getState().instances.map(i => ({
+    id: i.id, name: i.name, tasks: i.selectedTasks, schedulePolicies: i.schedulePolicies,
+  })) });
+}
+
+export function waitForPanelSave() { return panelSaveQueue; }
+
+function panelChanges(config: MxuConfig): PanelChange[] {
+  const pi = useAppStore.getState().projectInterface;
+  if (!pi || !panelConfig) throw new Error('面板配置尚未加载');
+  const changes: PanelChange[] = [];
+  const project = (instance: MxuConfig['instances'][number] | undefined) => instance
+    ? projectInstance(pi, instance.id, instance.name, instance.tasks, instance.schedulePolicies) : null;
+  const previous = new Map(panelConfig.instances.map(i => [i.id, i]));
+  const next = new Map(config.instances.map(i => [i.id, i]));
+  for (const id of new Set([...previous.keys(), ...next.keys()])) {
+    const before = project(previous.get(id)), after = project(next.get(id));
+    if (JSON.stringify(before) !== JSON.stringify(after)) changes.push({ before, after });
+  }
+  return changes;
+}
+
+export function savePanelBeforeUnload(config: MxuConfig) {
+  if (!panelConfig) return;
+  const changes = panelChanges(config);
+  if (changes.length) void fetch('/api/panel/control', {
+    method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'save', changes }),
+  }).catch(() => {});
+}
+
+let panelSaveQueue = Promise.resolve(true);
+function savePanelConfig(config: MxuConfig) {
+  const save = async () => {
+    const changes = panelChanges(config);
+    if (changes.length) {
+      markSelfSave();
+      try {
+        await apiPost('/panel/control', { action: 'save', changes });
+      } catch (err) {
+        consumeSelfSave();
+        throw err;
+      }
+      rememberPanelConfig(config);
+    }
+    return true;
+  };
+  panelSaveQueue = panelSaveQueue.then(save, save).catch(err => {
+    log.error('面板保存失败:', err);
+    window.dispatchEvent(new CustomEvent('panel-save-error', { detail: String(err) }));
+    return false;
+  });
+  return panelSaveQueue;
 }
 
 // 配置文件子目录
@@ -227,6 +292,7 @@ export async function loadConfig(basePath: string, projectName?: string): Promis
     try {
       const config = await apiGet<MxuConfig>('/config');
       if (isValidMxuConfig(config)) {
+        rememberPanelConfig(config);
         log.info('配置加载成功（后端 HTTP API）');
         return config;
       }
@@ -271,17 +337,7 @@ export async function saveConfig(
   projectName?: string,
 ): Promise<boolean> {
   if (!isTauri()) {
-    // 浏览器环境：优先通过后端 HTTP API 持久化（多端一致性）
-    try {
-      markSelfSave();
-      await apiPut<{ ok: boolean }>('/config', config);
-      log.debug('配置已通过后端 API 保存');
-      return true;
-    } catch {
-      consumeSelfSave();
-      // API 不可用，回退到 localStorage（离线/开发预览模式）
-    }
-
+    if (panelConfig) return savePanelConfig(config);
     try {
       const storageKey = projectName ? `mxu-config-${projectName}` : 'mxu-config';
       localStorage.setItem(storageKey, JSON.stringify(config));

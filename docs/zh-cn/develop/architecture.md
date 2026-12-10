@@ -70,15 +70,11 @@ Windows 开启系统 HDR 后，传统 8-bit 截图路径会出现高光裁切、
 | `ffi.rs` | 提供 `MaaCustomControllerCallbacks` 的 `extern "C"` 跳板函数，所有跨 FFI 回调入口均包裹 `catch_unwind`，杜绝 panic 跨越 C ABI 造成未定义行为。 |
 | `managed.rs` | 定义按字段声明顺序析构的 `ControllerBound<H, ManagedController>` RAII 守卫，导出 `BoundTasker` 与 `BoundAgentClient`。Rust 保证字段 `handle`（C++ `Tasker` 或 `AgentClient`）严格先于 `_controller` 析构，随后 `HdrControllerHandle::drop` 按 `ClearSinks -> 释放回调 -> MaaControllerDestroy -> 释放上下文` 顺序清理，避免悬空指针（UAF）。 |
 
-## Axum 局域网 Web 服务（`web_server.rs` / `ws_broadcast.rs`）
+## Axum 面板服务
 
-Rust 宿主在独立的 Tokio 异步任务中启动基于 Axum 0.7 的 HTTP 与 WebSocket 服务，不阻塞桌面主窗口启动：
+服务默认关闭。启用后，Rust 宿主监听回环地址，在 `/api/pair` 交换桌面签发的一次性配对码。其余 API（含截图、配置、日志与 WebSocket）统一检查会话。远程访问经同机 HTTPS 代理，会话撤销和到期均会关闭实时连接。
 
-- **绑定地址与端口**：默认端口 `DEFAULT_PORT = 12701`；若端口已被占用，自动顺延尝试 `12702`、`12703` 直至绑定成功。`allowLanAccess` 关闭（默认）时仅绑定 `127.0.0.1`；开启后绑定 `0.0.0.0`，允许同一局域网内的手机或平板浏览器访问。修改端口或局域网开关后需重启客户端生效。
-- **核心路由**：
-  - 配置与业务数据：`GET /interface`、`GET|PUT|POST /config`、`GET /account-state`、`GET /fishing-stats`、`POST /fishing-stats/clear`、`GET /background-image` 以及日志与心跳查询接口。
-  - MaaFramework 控制：`GET /maa/state`、`GET /maa/initialized`、`GET /maa/devices`、`GET /maa/windows`、`PUT|DELETE /maa/instances/:id`，以及实例级子路由 `/maa/instances/:id/connect`、`/resource/load`、`/tasks/run`、`/tasks/start`、`/tasks/stop` 和截图预览接口。
-  - 实时广播：`GET /ws` 升级为 WebSocket 连接，由 `ws_broadcast.rs` 推送任务状态变更、焦点步骤消息与运行日志；其余静态路径回退托管前端构建产物。
+`POST /api/panel/control` 接受任务选择与受限配置变更。桌面主窗口核对本地任务定义和配置后，调用桌面已有的启动、追加、更新及停止逻辑。浏览器只能指定允许的选项；可执行文件、命令行和流水线均由桌面生成。[部署与配对说明](../manual/settings.md)
 
 ## Python Agent 核心基础设施（`agent/`）
 

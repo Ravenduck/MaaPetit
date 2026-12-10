@@ -11,33 +11,54 @@ use std::time::{Duration, Instant};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Query, Request, State,
+        Query, State,
     },
-    http::{header, HeaderMap, HeaderValue, Method, StatusCode},
-    middleware::{self, Next},
+    http::{header, HeaderMap, StatusCode},
+    middleware,
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
 };
 #[cfg(not(debug_assertions))]
 use rust_embed::RustEmbed;
-use tower_http::cors::{AllowOrigin, CorsLayer};
 
 use crate::commands::{
-    aggregator::{AggregatorError, AggregatorFetchRequest, AggregatorMutateRequest, AggregatorState},
+    aggregator::{
+        AggregatorError, AggregatorFetchRequest, AggregatorMutateRequest, AggregatorState,
+    },
     app_config::AppConfigState,
-    maa_agent::{start_tasks_impl, stop_agent_impl},
+    maa_agent::stop_agent_impl,
     maa_core::{
         connect_controller_impl, destroy_instance_impl, diagnose_win32_windows_impl,
         find_adb_devices_impl, find_gamescope_instances_impl, find_win32_windows_impl,
-        find_wlroots_sockets_impl,
-        get_cached_image_impl, load_resource_impl, override_pipeline_impl, post_click_impl,
-        post_screencap_impl, run_task_impl, stop_task_impl,
+        find_wlroots_sockets_impl, get_cached_image_impl, load_resource_impl, post_click_impl,
+        post_screencap_impl, stop_task_impl,
     },
-    types::{AgentConfig, ControllerConfig, MaaState, TaskConfig},
-    utils::{emit_callback_event, emit_config_changed, emit_state_changed, normalize_path},
+    types::{ControllerConfig, MaaState},
+    utils::{emit_callback_event, emit_state_changed, normalize_path},
 };
+use crate::web_auth::{enforce_api_origin, panel_transport, require_session};
 use crate::ws_broadcast::WsBroadcast;
+
+#[tauri::command]
+pub fn web_pairing_code(webview: tauri::Webview) -> Result<String, String> {
+    if webview.label() != "main" {
+        return Err("Desktop window required".into());
+    }
+    if get_actual_port() == 0 {
+        return Err("Web panel is not running".into());
+    }
+    crate::web_auth::issue_code()
+}
+
+#[tauri::command]
+pub fn revoke_web_sessions(webview: tauri::Webview) -> Result<(), String> {
+    if webview.label() != "main" {
+        return Err("Desktop window required".into());
+    }
+    crate::web_auth::revoke_web_sessions();
+    Ok(())
+}
 
 /// Web 服务器默认监听端口
 pub const DEFAULT_PORT: u16 = 12701;
@@ -152,6 +173,7 @@ fn server_lifecycle() -> &'static ServerLifecycle {
 
 /// 停止内置 Web 服务器并等待监听端口释放（退出 / 重启前调用）。
 pub fn shutdown_web_server() {
+    crate::web_auth::revoke_web_sessions();
     server_lifecycle().shutdown(Duration::from_secs(2));
 }
 
@@ -316,208 +338,31 @@ struct WebState {
     allow_lan_access: bool,
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
-    trimmed.eq_ignore_ascii_case("localhost") || trimmed == "127.0.0.1" || trimmed == "::1"
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairRequest {
+    code: String,
 }
 
-fn is_lan_host(host: &str) -> bool {
-    let trimmed = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = trimmed.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                let octets = v4.octets();
-                v4.is_private()
-                    || v4.is_loopback()
-                    || v4.is_link_local()
-                    || (octets[0] == 100 && (64..=127).contains(&octets[1]))
-            }
-            IpAddr::V6(v6) => {
-                let first = v6.segments()[0];
-                v6.is_loopback() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-            }
-        };
-    }
-    trimmed.to_ascii_lowercase().ends_with(".local")
-        || get_local_ip().is_some_and(|lan| trimmed.eq_ignore_ascii_case(lan))
-}
-
-/// 校验浏览器 Origin 是否在允许的本地/Tauri/局域网白名单内。
-fn is_allowed_origin(
-    origin: &str,
-    request_host: Option<&str>,
-    actual_port: u16,
-    allow_lan_access: bool,
-) -> bool {
-    // Tauri WebView 内嵌源（macOS/Linux: tauri://localhost；Windows WebView2: http(s)://tauri.localhost）
-    if origin.eq_ignore_ascii_case("tauri://localhost")
-        || origin.eq_ignore_ascii_case("http://tauri.localhost")
-        || origin.eq_ignore_ascii_case("https://tauri.localhost")
-    {
-        return true;
-    }
-
-    let Ok(uri) = origin.parse::<axum::http::Uri>() else {
-        return false;
-    };
-    let Some(scheme) = uri.scheme_str() else {
-        return false;
-    };
-    if !matches!(scheme, "http" | "https") {
-        return false;
-    }
-    let Some(authority) = uri.authority() else {
-        return false;
-    };
-    let origin_host = authority.host();
-    if origin_host.is_empty() {
-        return false;
-    }
-    if uri.query().is_some() || !matches!(uri.path(), "" | "/") {
-        return false;
-    }
-
-    let origin_port = uri
-        .port_u16()
-        .unwrap_or(if scheme == "https" { 443 } else { 80 });
-    let is_dev_vite_port = cfg!(debug_assertions) && scheme == "http" && origin_port == 1420;
-    let port_matches = (actual_port > 0 && origin_port == actual_port) || is_dev_vite_port;
-
-    if is_loopback_host(origin_host) {
-        return port_matches;
-    }
-
-    if allow_lan_access && port_matches && is_lan_host(origin_host) {
-        let Some(host_header) = request_host else {
-            return false;
-        };
-        if authority.as_str().eq_ignore_ascii_case(host_header) {
-            return true;
-        }
-        if is_dev_vite_port {
-            return host_header
-                .parse::<axum::http::uri::Authority>()
-                .ok()
-                .is_some_and(|backend| origin_host.eq_ignore_ascii_case(backend.host()));
-        }
-    }
-
-    false
-}
-
-fn is_allowed_origin_value(
-    origin: &HeaderValue,
-    headers: &HeaderMap,
-    actual_port: u16,
-    allow_lan_access: bool,
-) -> bool {
-    let Ok(origin_str) = origin.to_str() else {
-        return false;
-    };
-    let request_host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    is_allowed_origin(origin_str, request_host, actual_port, allow_lan_access)
-}
-
-fn is_api_request_origin_allowed(
-    method: &Method,
-    headers: &HeaderMap,
-    actual_port: u16,
-    allow_lan_access: bool,
-) -> bool {
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        return is_allowed_origin_value(origin, headers, actual_port, allow_lan_access);
-    }
-
-    // 拦截不带 Origin 的跨站状态变更请求（例如浏览器 simple POST / 表单 CSRF）
-    let is_state_changing = matches!(
-        *method,
-        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
-    );
-    if is_state_changing {
-        if let Some(fetch_site) = headers
-            .get("sec-fetch-site")
-            .and_then(|v| v.to_str().ok())
-        {
-            if fetch_site.eq_ignore_ascii_case("cross-site") {
-                return false;
-            }
-        }
-    }
-
-    true
-}
-
-async fn enforce_api_origin(
+async fn pair(
     State(state): State<WebState>,
-    req: Request,
-    next: Next,
+    headers: HeaderMap,
+    Json(body): Json<PairRequest>,
 ) -> axum::response::Response {
-    if !is_api_request_origin_allowed(
-        req.method(),
-        req.headers(),
-        state.actual_port,
-        state.allow_lan_access,
-    ) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "拒绝来自未授权来源的跨域请求" })),
-        )
-            .into_response();
-    }
-    next.run(req).await
-}
-
-fn trusted_agent_configs_from_interface(interface: &serde_json::Value) -> Vec<AgentConfig> {
-    let Some(agent_val) = interface.get("agent") else {
-        return Vec::new();
+    let Some(secure) = panel_transport(&headers, state.allow_lan_access, state.actual_port) else {
+        return StatusCode::FORBIDDEN.into_response();
     };
-    if agent_val.is_array() {
-        serde_json::from_value::<Vec<AgentConfig>>(agent_val.clone()).unwrap_or_default()
-    } else if agent_val.is_object() {
-        serde_json::from_value::<AgentConfig>(agent_val.clone())
-            .map(|cfg| vec![cfg])
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    match crate::web_auth::pair(&body.code, secure) {
+        Some(cookie) => (StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response(),
+        None => StatusCode::UNAUTHORIZED.into_response(),
     }
 }
 
-fn agent_config_matches(a: &AgentConfig, b: &AgentConfig) -> bool {
-    let a_args = a.child_args.as_deref().unwrap_or(&[]);
-    let b_args = b.child_args.as_deref().unwrap_or(&[]);
-    a.child_exec == b.child_exec
-        && a_args == b_args
-        && a.identifier == b.identifier
-        && a.timeout == b.timeout
-}
-
-/// HTTP 入口绝不执行客户端任意下发的 Agent 可执行文件；仅允许与当前 interface.json 声明完全一致的受信任 Agent。
-fn resolve_http_agent_configs(
-    requested: Option<Vec<AgentConfig>>,
-    project_interface: Option<&serde_json::Value>,
-) -> Result<Option<Vec<AgentConfig>>, &'static str> {
-    let Some(requested_list) = requested else {
-        return Ok(None);
-    };
-    if requested_list.is_empty() {
-        return Ok(None);
-    }
-
-    let trusted = project_interface
-        .map(trusted_agent_configs_from_interface)
-        .unwrap_or_default();
-    if trusted.is_empty() {
-        return Err("当前配置未声明受信任的 Agent，拒绝通过 HTTP 启动自定义进程");
-    }
-
-    let mut matched = Vec::with_capacity(requested_list.len());
-    for req in &requested_list {
-        let Some(trusted_cfg) = trusted.iter().find(|t| agent_config_matches(req, t)) else {
-            return Err("拒绝启动未在 interface.json 中声明的 Agent 配置");
-        };
-        matched.push(trusted_cfg.clone());
-    }
-    Ok(Some(matched))
+async fn panel_control(
+    State(state): State<WebState>,
+    Json(request): Json<crate::web_tasks::PanelRequest>,
+) -> impl IntoResponse {
+    crate::web_tasks::submit(&state.app_handle, request).await
 }
 
 fn is_path_within_base(candidate: &str, base_path: &str) -> bool {
@@ -534,36 +379,6 @@ fn is_path_within_base(candidate: &str, base_path: &str) -> bool {
     resolved.starts_with(&normalized_base)
 }
 
-fn is_controller_allowed_by_interface(
-    config: &ControllerConfig,
-    project_interface: Option<&serde_json::Value>,
-) -> bool {
-    let Some(controllers) = project_interface
-        .and_then(|pi| pi.get("controller"))
-        .and_then(|v| v.as_array())
-    else {
-        // interface 尚未加载时拒绝高风险的外部可执行文件控制器（Adb）
-        return !matches!(config, ControllerConfig::Adb { .. });
-    };
-
-    let expected_type = match config {
-        ControllerConfig::Adb { .. } => "Adb",
-        ControllerConfig::Win32 { .. } => "Win32",
-        ControllerConfig::MacOS { .. } => "MacOS",
-        ControllerConfig::WlRoots { .. } => "WlRoots",
-        ControllerConfig::Gamepad { .. } => "Gamepad",
-        ControllerConfig::PlayCover { .. } => "PlayCover",
-        ControllerConfig::Linux { .. } => "Linux",
-    };
-
-    controllers.iter().any(|entry| {
-        entry
-            .get("type")
-            .and_then(|t| t.as_str())
-            .is_some_and(|t| t.eq_ignore_ascii_case(expected_type))
-    })
-}
-
 fn is_allowed_background_image_ext(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),
@@ -573,7 +388,7 @@ fn is_allowed_background_image_ext(ext: &str) -> bool {
 
 /// 启动 Web 服务器（在独立的 tokio 任务中运行，不阻塞 Tauri 启动）
 ///
-/// `allow_lan_access` 为 true 时绑定 0.0.0.0（局域网可访问），否则绑定 127.0.0.1（仅本机）。
+/// 始终监听回环地址；启用 LAN 后接受本机 HTTPS 反向代理。
 pub async fn start_web_server(
     app_config: Arc<AppConfigState>,
     maa_state: Arc<MaaState>,
@@ -588,11 +403,7 @@ pub async fn start_web_server(
         return;
     };
 
-    let (bind_host, bind_ip) = if allow_lan_access {
-        ("0.0.0.0", IpAddr::V4(Ipv4Addr::UNSPECIFIED))
-    } else {
-        ("127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST))
-    };
+    let (bind_host, bind_ip) = ("127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST));
 
     // 端口绑定策略：
     // 1. 先对默认端口重试几次（处理开发热重载或重启瞬间旧进程尚未完全释放的瞬态冲突）
@@ -703,12 +514,8 @@ pub async fn start_web_server(
         .route("/account-state", get(handle_get_account_state))
         .route("/fishing-stats", get(handle_get_fishing_stats))
         .route("/fishing-stats/clear", post(handle_clear_fishing_stats))
-        .route(
-            "/config",
-            get(handle_get_config)
-                .put(handle_put_config)
-                .post(handle_put_config),
-        )
+        .route("/config", get(handle_get_config))
+        .route("/panel/control", post(panel_control))
         .route("/background-image", get(handle_get_background_image))
         // WebSocket 实时推送
         .route("/ws", get(handle_ws_upgrade))
@@ -738,20 +545,8 @@ pub async fn start_web_server(
             axum::routing::post(handle_load_resource),
         )
         .route(
-            "/maa/instances/:id/tasks/run",
-            axum::routing::post(handle_run_task),
-        )
-        .route(
-            "/maa/instances/:id/tasks/start",
-            axum::routing::post(handle_start_tasks),
-        )
-        .route(
             "/maa/instances/:id/tasks/stop",
             axum::routing::post(handle_stop_task),
-        )
-        .route(
-            "/maa/instances/:id/tasks/:task_id/pipeline",
-            axum::routing::post(handle_override_pipeline),
         )
         .route(
             "/maa/instances/:id/agent/stop",
@@ -780,14 +575,12 @@ pub async fn start_web_server(
         .route("/heartbeat", get(handle_heartbeat))
         // 系统信息
         .route("/system/is-elevated", get(handle_is_elevated))
-        .route(
-            "/system/restart-as-admin",
-            axum::routing::post(handle_restart_as_admin),
-        )
         // 本地文件代理（浏览器通过此端点访问 exe 目录下的资源文件）
         .route("/local-file", get(handle_serve_local_file))
+        .route_layer(middleware::from_fn(require_session))
+        .route("/pair", post(pair))
         .layer(middleware::from_fn_with_state(
-            state.clone(),
+            (actual_port, allow_lan_access),
             enforce_api_origin,
         ))
         .with_state(state);
@@ -834,19 +627,16 @@ pub async fn start_web_server(
         }
     }
 
-    // 仅允许 Tauri WebView、本机同端口（及 debug 模式 Vite 1420）和开启局域网访问时的私网同端口来源。
-    let cors = CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(move |origin, parts| {
-            is_allowed_origin_value(origin, &parts.headers, actual_port, allow_lan_access)
-        }))
-        .allow_methods([Method::GET, Method::POST, Method::PUT, Method::DELETE])
-        .allow_headers([
-            header::CONTENT_TYPE,
-            header::ACCEPT,
-            header::AUTHORIZATION,
-        ]);
-
-    let app = app.layer(cors);
+    // The browser talks to one origin. Block framing of the pairing and control pages.
+    let app = app.layer(middleware::map_response(
+        |mut res: axum::response::Response| async move {
+            res.headers_mut().insert(
+                header::X_FRAME_OPTIONS,
+                axum::http::HeaderValue::from_static("DENY"),
+            );
+            res
+        },
+    ));
 
     // 在 _running_guard 之前完成并释放 listener，确保 shutdown_web_server() 返回时
     // 监听套接字已在内核关闭，新启动的进程能直接复用原端口。
@@ -871,15 +661,13 @@ pub async fn start_web_server(
 async fn handle_ws_upgrade(
     ws: WebSocketUpgrade,
     State(state): State<WebState>,
+    axum::Extension(session): axum::Extension<crate::web_auth::Session>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        if !is_allowed_origin_value(origin, &headers, state.actual_port, state.allow_lan_access) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
+    if !headers.contains_key(header::ORIGIN) {
+        return StatusCode::FORBIDDEN.into_response();
     }
-
-    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+    ws.on_upgrade(move |socket| session.while_valid(handle_ws_connection(socket, state)))
         .into_response()
 }
 
@@ -1002,26 +790,6 @@ async fn handle_get_config(State(state): State<WebState>) -> impl IntoResponse {
     Json(config).into_response()
 }
 
-/// PUT/POST /api/config
-/// 更新配置：写入内存 + 持久化到磁盘 + 广播 ConfigChanged 给所有 WS 客户端
-async fn handle_put_config(
-    State(state): State<WebState>,
-    Json(new_config): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    match state.app_config.save_config(new_config) {
-        Ok(()) => {
-            // 通知所有客户端（WS 浏览器 + Tauri 桌面端）配置已变更
-            emit_config_changed(&state.app_handle);
-            (StatusCode::OK, Json(serde_json::json!({ "ok": true }))).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-    }
-}
-
 /// GET /api/maa/state
 /// 返回所有 Maa 实例状态快照（与 maa_get_all_states invoke 命令返回格式相同）
 async fn handle_get_maa_state(State(state): State<WebState>) -> impl IntoResponse {
@@ -1087,7 +855,10 @@ async fn handle_get_win32_windows(
     let class_regex = params.get("class_regex").cloned();
     let window_regex = params.get("window_regex").cloned();
 
-    if params.get("diagnostics").is_some_and(|value| value == "true") {
+    if params
+        .get("diagnostics")
+        .is_some_and(|value| value == "true")
+    {
         return match diagnose_win32_windows_impl(state.maa_state, class_regex, window_regex).await {
             Ok(reason) => Json(serde_json::json!(reason)).into_response(),
             Err(e) => (
@@ -1185,16 +956,31 @@ async fn handle_connect_controller(
                 .into_response();
         }
     };
-    if !is_controller_allowed_by_interface(&config, project_interface.as_ref()) {
-        log::warn!(
-            "Web server rejected undeclared controller type on instance {}",
-            instance_id
-        );
-        return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "当前配置未声明该类型的控制器，拒绝连接" })),
-        )
-            .into_response();
+    // Only attach remote input to a game window matched by the desktop interface.
+    let matched = if let ControllerConfig::Win32 { handle, .. } = &config {
+        let win32 = project_interface
+            .as_ref()
+            .and_then(|pi| pi["controller"].as_array())
+            .and_then(|list| list.iter().find(|c| c["type"] == "Win32"))
+            .map(|c| &c["win32"]);
+        match win32.and_then(|v| {
+            Some((
+                v["class_regex"].as_str()?.to_owned(),
+                v["window_regex"].as_str()?.to_owned(),
+            ))
+        }) {
+            Some((class, title)) => {
+                find_win32_windows_impl(state.maa_state.clone(), Some(class), Some(title))
+                    .await
+                    .is_ok_and(|wins| wins.iter().any(|w| w.handle == *handle))
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+    if !matched {
+        return StatusCode::FORBIDDEN.into_response();
     }
 
     ensure_instance_exists(&state.maa_state, &instance_id);
@@ -1251,7 +1037,40 @@ async fn handle_load_resource(
                 .into_response();
         }
     };
-    if paths.iter().any(|p| !is_path_within_base(p, &base_path)) {
+    let permitted = state
+        .app_config
+        .project_interface
+        .lock()
+        .ok()
+        .and_then(|pi| {
+            Some(
+                pi.as_ref()?["resource"]
+                    .as_array()?
+                    .iter()
+                    .filter_map(|r| r["path"].as_array())
+                    .map(|paths| {
+                        paths
+                            .iter()
+                            .filter_map(|p| p.as_str())
+                            .map(|p| {
+                                normalize_path(
+                                    &std::path::Path::new(&base_path).join(p).to_string_lossy(),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    let requested: Vec<_> = paths
+        .iter()
+        .map(|p| normalize_path(&std::path::Path::new(&base_path).join(p).to_string_lossy()))
+        .collect();
+    if paths.is_empty()
+        || !permitted.contains(&requested)
+        || paths.iter().any(|p| !is_path_within_base(p, &base_path))
+    {
         log::warn!(
             "Web server rejected resource path outside base_path for instance {}",
             instance_id
@@ -1269,10 +1088,11 @@ async fn handle_load_resource(
             emit_callback_event(&app_handle, msg, detail);
         });
 
+    let resource_paths: Vec<String> = requested.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
     match load_resource_impl(
         &state.maa_state,
         &instance_id,
-        &paths,
+        &resource_paths,
         on_event,
         Some(&state.app_handle),
     ) {
@@ -1280,134 +1100,6 @@ async fn handle_load_resource(
             emit_state_changed(&state.app_handle, &instance_id, "resource-loading");
             Json(serde_json::json!({ "resIds": res_ids })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-    }
-}
-
-/// POST /api/maa/instances/:id/tasks/run
-/// 运行一批任务（不启动 agent，适用于已连接的实例）
-/// Body: `[{"entry": "TaskName", "pipelineOverride": "{}", "selected_task_id": "..." }]`
-async fn handle_run_task(
-    State(state): State<WebState>,
-    axum::extract::Path(instance_id): axum::extract::Path<String>,
-    Json(tasks): Json<Vec<TaskConfig>>,
-) -> impl IntoResponse {
-    let mut task_ids = Vec::new();
-    let maa = state.maa_state;
-
-    for task in &tasks {
-        match run_task_impl(
-            &state.app_handle,
-            &maa,
-            &instance_id,
-            &task.entry,
-            &task.pipeline_override,
-            task.selected_task_id.as_deref(),
-        ) {
-            Ok(id) => task_ids.push(id),
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(serde_json::json!({ "error": e })),
-                )
-                    .into_response();
-            }
-        }
-    }
-
-    emit_state_changed(&state.app_handle, &instance_id, "task-started");
-
-    Json(serde_json::json!({ "taskIds": task_ids })).into_response()
-}
-
-/// POST /api/maa/instances/:id/tasks/start 请求体
-#[derive(serde::Deserialize)]
-struct StartTasksRequest {
-    tasks: Vec<TaskConfig>,
-    #[serde(default)]
-    agent_configs: Option<Vec<AgentConfig>>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default)]
-    tcp_compat_mode: Option<bool>,
-    #[serde(default)]
-    pi_envs: Option<std::collections::HashMap<String, String>>,
-    #[serde(default)]
-    reset_state: Option<bool>,
-}
-
-/// POST /api/maa/instances/:id/tasks/start
-/// 启动任务（支持 Agent），与 Tauri invoke `maa_start_tasks` 使用同一套实现
-async fn handle_start_tasks(
-    State(state): State<WebState>,
-    axum::extract::Path(instance_id): axum::extract::Path<String>,
-    Json(body): Json<StartTasksRequest>,
-) -> impl IntoResponse {
-    let (base_path, project_interface) = match (
-        state.app_config.base_path.lock(),
-        state.app_config.project_interface.lock(),
-    ) {
-        (Ok(base_path), Ok(pi)) => (base_path.clone(), pi.clone()),
-        _ => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "读取服务端配置状态失败" })),
-            )
-                .into_response();
-        }
-    };
-
-    if let Some(requested_cwd) = body.cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if requested_cwd != "." && !is_path_within_base(requested_cwd, &base_path) {
-            log::warn!(
-                "Web server rejected out-of-bounds cwd on tasks/start for instance {}",
-                instance_id
-            );
-            return (
-                StatusCode::FORBIDDEN,
-                Json(serde_json::json!({ "error": "拒绝使用基础目录之外的工作目录" })),
-            )
-                .into_response();
-        }
-    }
-
-    let trusted_agent_configs =
-        match resolve_http_agent_configs(body.agent_configs, project_interface.as_ref()) {
-            Ok(cfgs) => cfgs,
-            Err(msg) => {
-                log::warn!(
-                    "Web server rejected untrusted agent_configs on instance {}: {}",
-                    instance_id,
-                    msg
-                );
-                return (
-                    StatusCode::FORBIDDEN,
-                    Json(serde_json::json!({ "error": msg })),
-                )
-                    .into_response();
-            }
-        };
-
-    ensure_instance_exists(&state.maa_state, &instance_id);
-
-    match start_tasks_impl(
-        state.app_handle,
-        &state.maa_state,
-        instance_id,
-        body.tasks,
-        trusted_agent_configs,
-        base_path,
-        body.tcp_compat_mode.unwrap_or(false),
-        body.pi_envs,
-        body.reset_state.unwrap_or(true),
-    )
-    .await
-    {
-        Ok(task_ids) => Json(serde_json::json!({ "taskIds": task_ids })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1427,35 +1119,6 @@ async fn handle_stop_task(
             emit_state_changed(&state.app_handle, &instance_id, "task-stopped");
             Json(serde_json::json!({ "ok": true })).into_response()
         }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-    }
-}
-
-/// POST /api/maa/instances/:id/tasks/:task_id/pipeline 请求体
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OverridePipelineRequest {
-    pipeline_override: String,
-}
-
-/// POST /api/maa/instances/:id/tasks/:task_id/pipeline
-/// 覆盖已提交任务的 Pipeline 配置，与 Tauri invoke `maa_override_pipeline` 使用同一套实现
-async fn handle_override_pipeline(
-    State(state): State<WebState>,
-    axum::extract::Path((instance_id, task_id)): axum::extract::Path<(String, i64)>,
-    Json(body): Json<OverridePipelineRequest>,
-) -> impl IntoResponse {
-    match override_pipeline_impl(
-        &state.maa_state,
-        &instance_id,
-        task_id,
-        &body.pipeline_override,
-    ) {
-        Ok(success) => Json(serde_json::json!({ "success": success })).into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": e })),
@@ -1658,11 +1321,20 @@ async fn handle_get_background_image(State(state): State<WebState>) -> impl Into
             match std::fs::read(&path) {
                 Ok(data) => {
                     let content_type = mime_from_extension(&ext.to_ascii_lowercase());
-                    (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
+                    (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, content_type),
+                            (
+                                header::CONTENT_SECURITY_POLICY,
+                                "sandbox; default-src 'none'",
+                            ),
+                        ],
+                        data,
+                    )
+                        .into_response()
                 }
-                Err(e) => {
-                    (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response()
-                }
+                Err(e) => (StatusCode::NOT_FOUND, format!("背景图读取失败: {}", e)).into_response(),
             }
         }
         None => (StatusCode::NOT_FOUND, "未设置背景图片").into_response(),
@@ -1687,11 +1359,54 @@ async fn handle_serve_local_file(
         Err(e) => return (StatusCode::BAD_REQUEST, e).into_response(),
     };
 
+    // Canonicalize both sides so directory junctions and symlinks cannot escape the asset tree.
+    let Some(root) = crate::commands::utils::get_exe_directory()
+        .ok()
+        .and_then(|p| p.canonicalize().ok())
+    else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(resolved) = resolved.canonicalize() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(relative) = resolved.strip_prefix(&root) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let ext = relative
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let asset = (relative.starts_with("resource") || relative.starts_with("docs"))
+        && matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "ico" | "bmp" | "gif" | "svg" | "md" | "txt" | "json"
+        );
+    let document = relative.parent() == Some(std::path::Path::new(""))
+        && matches!(
+            relative.to_str(),
+            Some("LICENSE" | "README.md" | "CONTACT" | "CHANGELOG.md")
+        );
+    if !asset && !document {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
     match std::fs::read(&resolved) {
         Ok(data) => {
             let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
             let content_type = mime_from_extension(ext);
-            (StatusCode::OK, [(header::CONTENT_TYPE, content_type)], data).into_response()
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (
+                        header::CONTENT_SECURITY_POLICY,
+                        "sandbox; default-src 'none'",
+                    ),
+                ],
+                data,
+            )
+                .into_response()
         }
         Err(_) => (StatusCode::NOT_FOUND, "文件不存在").into_response(),
     }
@@ -1747,19 +1462,6 @@ async fn handle_is_elevated() -> impl IntoResponse {
         "elevated": crate::commands::system::is_elevated(),
     }))
     .into_response()
-}
-
-/// POST /api/system/restart-as-admin
-/// 以管理员权限重启应用
-async fn handle_restart_as_admin(State(state): State<WebState>) -> impl IntoResponse {
-    match crate::commands::system::restart_as_admin(state.app_handle) {
-        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({ "error": e })),
-        )
-            .into_response(),
-    }
 }
 
 async fn handle_get_account_state() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
@@ -2016,193 +1718,6 @@ mod listener_lifecycle_tests {
 #[cfg(test)]
 mod security_hardening_tests {
     use super::*;
-
-    #[test]
-    fn origin_allowlist_accepts_tauri_and_loopback_and_rejects_external() {
-        for origin in [
-            "tauri://localhost",
-            "http://tauri.localhost",
-            "https://tauri.localhost",
-            "http://127.0.0.1:12701",
-            "http://localhost:12701",
-            "http://[::1]:12701",
-        ] {
-            assert!(
-                is_allowed_origin(origin, Some("127.0.0.1:12701"), 12701, false),
-                "expected allowed origin: {}",
-                origin
-            );
-        }
-
-        for origin in [
-            "https://evil.example",
-            "http://evil.example:12701",
-            "http://localhost.evil:12701",
-            "http://127.0.0.1:9999",
-            "null",
-            "file://",
-            "javascript:alert(1)",
-            "http://192.168.1.20:12701",
-        ] {
-            assert!(
-                !is_allowed_origin(origin, Some("127.0.0.1:12701"), 12701, false),
-                "expected rejected origin: {}",
-                origin
-            );
-        }
-    }
-
-    #[test]
-    fn origin_allowlist_lan_access_requires_opt_in_and_private_host() {
-        assert!(!is_allowed_origin(
-            "http://192.168.1.50:12701",
-            Some("192.168.1.50:12701"),
-            12701,
-            false
-        ));
-        assert!(is_allowed_origin(
-            "http://192.168.1.50:12701",
-            Some("192.168.1.50:12701"),
-            12701,
-            true
-        ));
-        assert!(is_allowed_origin(
-            "http://100.88.12.3:12701",
-            Some("100.88.12.3:12701"),
-            12701,
-            true
-        ));
-        // Mismatched Host header or public IP / public domain must still be rejected
-        assert!(!is_allowed_origin(
-            "http://192.168.1.50:12701",
-            Some("192.168.1.99:12701"),
-            12701,
-            true
-        ));
-        assert!(!is_allowed_origin(
-            "http://8.8.8.8:12701",
-            Some("8.8.8.8:12701"),
-            12701,
-            true
-        ));
-        assert!(!is_allowed_origin(
-            "https://evil.example:12701",
-            Some("evil.example:12701"),
-            12701,
-            true
-        ));
-    }
-
-    #[test]
-    fn api_origin_guard_blocks_cross_site_simple_post_without_origin() {
-        let mut headers = HeaderMap::new();
-        headers.insert(header::HOST, "127.0.0.1:12701".parse().unwrap());
-        headers.insert("sec-fetch-site", "cross-site".parse().unwrap());
-
-        assert!(!is_api_request_origin_allowed(
-            &Method::POST,
-            &headers,
-            12701,
-            false
-        ));
-        assert!(!is_api_request_origin_allowed(
-            &Method::PUT,
-            &headers,
-            12701,
-            false
-        ));
-        // Non-CORS <img> GET from Tauri WebView without Origin stays compatible
-        assert!(is_api_request_origin_allowed(
-            &Method::GET,
-            &headers,
-            12701,
-            false
-        ));
-
-        // Disallowed Origin on GET is still rejected
-        headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
-        assert!(!is_api_request_origin_allowed(
-            &Method::GET,
-            &headers,
-            12701,
-            false
-        ));
-    }
-
-    #[test]
-    fn http_agent_configs_rejects_arbitrary_exec_and_allows_interface_agent() {
-        let pi = serde_json::json!({
-            "agent": {
-                "child_exec": "./python/python.exe",
-                "child_args": ["-u", "./agent/main.py"]
-            }
-        });
-
-        assert!(resolve_http_agent_configs(None, Some(&pi))
-            .unwrap()
-            .is_none());
-        assert!(resolve_http_agent_configs(Some(vec![]), Some(&pi))
-            .unwrap()
-            .is_none());
-
-        let legitimate = AgentConfig {
-            child_exec: "./python/python.exe".to_string(),
-            child_args: Some(vec!["-u".to_string(), "./agent/main.py".to_string()]),
-            identifier: None,
-            timeout: None,
-        };
-        let resolved = resolve_http_agent_configs(Some(vec![legitimate]), Some(&pi))
-            .expect("interface agent should be allowed")
-            .expect("should return trusted agent");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].child_exec, "./python/python.exe");
-
-        let malicious_exec = AgentConfig {
-            child_exec: "cmd.exe".to_string(),
-            child_args: Some(vec!["/c".to_string(), "calc.exe".to_string()]),
-            identifier: None,
-            timeout: None,
-        };
-        assert!(resolve_http_agent_configs(Some(vec![malicious_exec]), Some(&pi)).is_err());
-
-        let tampered_args = AgentConfig {
-            child_exec: "./python/python.exe".to_string(),
-            child_args: Some(vec!["-c".to_string(), "import os; os.system('calc')".to_string()]),
-            identifier: None,
-            timeout: None,
-        };
-        assert!(resolve_http_agent_configs(Some(vec![tampered_args]), Some(&pi)).is_err());
-        assert!(resolve_http_agent_configs(Some(vec![resolved[0].clone()]), None).is_err());
-    }
-
-    #[test]
-    fn http_controller_check_rejects_undeclared_adb_exec() {
-        let pi = serde_json::json!({
-            "controller": [{ "name": "petit_windows", "type": "Win32" }]
-        });
-        let win32 = ControllerConfig::Win32 {
-            handle: 123,
-            screencap_method: 0,
-            screencap_fallbacks: vec![],
-            mouse_method: 0,
-            keyboard_method: 0,
-            display_short_side: Some(720),
-            hdr_mode: None,
-            hdr_brightness: None,
-            hdr_proxy: None,
-        };
-        let adb = ControllerConfig::Adb {
-            adb_path: "C:\\evil\\cmd.exe".to_string(),
-            address: "127.0.0.1:5555".to_string(),
-            screencap_methods: "0".to_string(),
-            input_methods: "0".to_string(),
-            config: "{}".to_string(),
-            display_short_side: None,
-        };
-        assert!(is_controller_allowed_by_interface(&win32, Some(&pi)));
-        assert!(!is_controller_allowed_by_interface(&adb, Some(&pi)));
-        assert!(!is_controller_allowed_by_interface(&adb, None));
-    }
 
     #[test]
     fn path_within_base_and_background_ext_checks() {
