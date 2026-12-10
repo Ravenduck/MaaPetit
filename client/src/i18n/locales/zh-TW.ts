@@ -383,6 +383,24 @@ export default {
   },
 
   // 設定
+  taskFiles: {
+    title: "自動化任務設定檔",
+    hint: "檢視任務、預設、選項及執行流程的原始檔。修改內建檔案後，請重新啟動 MaaPetit 以載入設定。",
+    open: "開啟檔案編輯器",
+    file: "選擇設定檔",
+    empty: "找不到內建任務設定檔",
+    content: "設定檔內容",
+    unsaved: "有未儲存的修改",
+    saveAs: "另存新檔…",
+    reload: "重新讀取",
+    discard: "放棄未儲存的修改？",
+    conflict: "磁碟上的檔案已變更或刪除。請另存草稿或重新讀取檔案。",
+    invalid: "第 {{line}} 行，第 {{column}} 欄的 JSON 無效（{{reason}}）。",
+    extension: "請選擇 .json 或 .jsonc 檔案。",
+    chooseCopy: "請選擇與原檔案不同的路徑。",
+    saved: "檔案已儲存。",
+    copied: "已另存並開啟副本 {{path}}",
+  },
   settings: {
     title: '設定',
     appearance: '外觀',

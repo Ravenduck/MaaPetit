@@ -383,6 +383,24 @@ export default {
   },
 
   // 設定
+  taskFiles: {
+    title: "自動化タスク設定ファイル",
+    hint: "タスク、プリセット、オプション、パイプラインの元ファイルを編集できます。付属ファイルの変更は MaaPetit の再起動後に反映されます。",
+    open: "エディターを開く",
+    file: "設定ファイルを選択",
+    empty: "付属のタスク設定ファイルが見つかりません",
+    content: "設定ファイルの内容",
+    unsaved: "未保存の変更",
+    saveAs: "名前を付けて保存…",
+    reload: "再読み込み",
+    discard: "未保存の変更を破棄しますか？",
+    conflict: "ファイルが変更または削除されました。別名で保存するか、再読み込みしてください。",
+    invalid: "{{line}} 行 {{column}} 列の JSON が無効です（{{reason}}）。",
+    extension: ".json または .jsonc ファイルを選択してください。",
+    chooseCopy: "元ファイルとは異なるパスを選択してください。",
+    saved: "保存しました。",
+    copied: "コピーを保存して開きました {{path}}",
+  },
   settings: {
     title: '設定',
     appearance: '外観',

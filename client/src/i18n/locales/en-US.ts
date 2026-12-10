@@ -383,6 +383,24 @@ export default {
   },
 
   // Settings
+  taskFiles: {
+    title: "Automation task files",
+    hint: "View task definitions, presets, options, and pipelines. Restart MaaPetit after saving a bundled file to load the changes.",
+    open: "Open file editor",
+    file: "Choose a configuration file",
+    empty: "No bundled task files found",
+    content: "Configuration file contents",
+    unsaved: "Unsaved changes",
+    saveAs: "Save as…",
+    reload: "Reload file",
+    discard: "Discard unsaved changes?",
+    conflict: "The file on disk changed or was removed. Save your draft as a copy or reload the file.",
+    invalid: "Invalid JSON configuration at line {{line}}, column {{column}} ({{reason}}).",
+    extension: "Choose a .json or .jsonc file.",
+    chooseCopy: "Choose a different path for the copy.",
+    saved: "File saved.",
+    copied: "Saved and opened the copy at {{path}}",
+  },
   settings: {
     title: 'Settings',
     appearance: 'Appearance',

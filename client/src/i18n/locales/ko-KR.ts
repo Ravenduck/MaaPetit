@@ -383,6 +383,24 @@ export default {
   },
 
   // 설정
+  taskFiles: {
+    title: "자동화 작업 설정 파일",
+    hint: "작업, 프리셋, 옵션, 파이프라인의 원본을 편집합니다. 기본 파일을 저장한 후 MaaPetit을 다시 시작하면 적용됩니다.",
+    open: "파일 편집기 열기",
+    file: "설정 파일 선택",
+    empty: "기본 작업 설정 파일이 없습니다",
+    content: "설정 파일 내용",
+    unsaved: "저장하지 않은 변경 사항",
+    saveAs: "다른 이름으로 저장…",
+    reload: "다시 읽기",
+    discard: "저장하지 않은 변경 사항을 버릴까요?",
+    conflict: "디스크의 파일이 변경되었거나 삭제되었습니다. 사본을 저장하거나 다시 읽으세요.",
+    invalid: "JSON 설정 오류 ({{line}}행 {{column}}열, {{reason}}).",
+    extension: ".json 또는 .jsonc 파일을 선택하세요.",
+    chooseCopy: "원본과 다른 경로를 선택하세요.",
+    saved: "파일을 저장했습니다.",
+    copied: "사본을 저장하고 열었습니다 {{path}}",
+  },
   settings: {
     title: '설정',
     appearance: '외관',

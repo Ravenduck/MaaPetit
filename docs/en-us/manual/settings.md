@@ -40,6 +40,10 @@ Configure client shortcuts under **Settings -> Hotkeys**:
 | **Toggle Resident Assist** | `F9` | Global hotkey; also accepts modifier combos and `Mouse Side 1`, `Mouse Side 2`, or `Middle Click` |
 | **Global hotkeys** | Off | When enabled, triggers **Start Tasks** even while MaaPetit is unfocused |
 
+## Automation task files
+
+On the desktop, open **Settings → Automation task files → Open file editor**. Choose a task, preset, option, pipeline, or the interface manifest. **Save** updates the selected file. **Save as** opens the copy for further editing. Restart MaaPetit to load changes to the installed configuration.
+
 ## General & Local Web Server (`12701`)
 
 - **Startup & Tray** (`Settings -> General`): Configure **Minimize to tray on close**, **Launch at startup**, **Auto-execute on startup** (with optional **Also auto-execute on manual launch**), **Show Option Preview**, **Confirm delete actions**, **Clear Log Panel on Launch**, **Run Result Webhook**, **HDR Capture Compatibility (Windows)** (see [Connection, Display & HDR](connection.md)), and **Reset Window Layout**.

@@ -11,6 +11,7 @@ import {
   Menu,
   X,
   LayoutGrid,
+  FileCode2,
   ChevronRight,
   Globe,
   Bot,
@@ -27,6 +28,7 @@ import type { InterfaceSettingSection, ProjectInterface } from '@/types/interfac
 import { loadIconAsDataUrl } from '@/services/contentResolver';
 import { isTauri } from '@/utils/paths';
 import { ConfirmDialog } from './ConfirmDialog';
+import { TaskFilesSection } from './settings/TaskFilesSection';
 import { OptionEditor } from './OptionEditor';
 import {
   AppearanceSection,
@@ -287,6 +289,7 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
     if (settingsSections.length > 0) {
       items.push({ id: 'task-settings', icon: LayoutGrid, labelKey: 'settings.taskSettings' });
     }
+    if (isTauri()) items.push({ id: 'task-files', icon: FileCode2, labelKey: 'taskFiles.title' });
     items.push({ id: 'general', icon: Settings2, labelKey: 'settings.general' });
     // 通知发送依赖桌面端命令，Web UI 下不显示分区与导航项
     if (isTauri()) {
@@ -511,6 +514,8 @@ export function SettingsPage({ onClose }: SettingsPageProps) {
                 </div>
               </section>
             )}
+
+            {isTauri() && <TaskFilesSection />}
 
             {/* 通用设置 */}
             <GeneralSection />

@@ -383,6 +383,24 @@ export default {
   },
 
   // 设置
+  taskFiles: {
+    title: "自动化任务配置文件",
+    hint: "查看任务、预设、选项和执行流程的源文件。修改内置文件后，重启 MaaPetit 以加载新配置。",
+    open: "打开文件编辑器",
+    file: "选择配置文件",
+    empty: "未找到内置任务配置文件",
+    content: "配置文件内容",
+    unsaved: "有未保存的修改",
+    saveAs: "另存为…",
+    reload: "重新读取",
+    discard: "放弃未保存的修改？",
+    conflict: "文件已在磁盘上更改或删除。请另存草稿，或重新读取文件。",
+    invalid: "第 {{line}} 行，第 {{column}} 列的 JSON 配置无效（{{reason}}）。",
+    extension: "请选择 .json 或 .jsonc 文件。",
+    chooseCopy: "请选择与原文件不同的路径。",
+    saved: "文件已保存。",
+    copied: "已另存并打开副本 {{path}}",
+  },
   settings: {
     title: '设置',
     appearance: '外观',
