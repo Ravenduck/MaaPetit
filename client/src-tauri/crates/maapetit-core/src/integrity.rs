@@ -1172,12 +1172,11 @@ fn scan_watched_dir_inner(
 ///    a background Full check (full Tier 2 SHA-256) so same-size Tier 2 edits are also caught on
 ///    startup, emitting `IntegrityChanged` again if the semantic outcome changes.
 fn io_error_report(mode: IntegrityMode) -> IntegrityReport {
-    let report = IntegrityReport::simple(
+    IntegrityReport::simple(
         IntegrityStatus::UnofficialBuild,
         IntegrityReason::IoError,
         mode,
-    );
-    report
+    )
 }
 
 pub fn run_startup_check(events: &maapetit_maa::EventBus) -> IntegrityReport {

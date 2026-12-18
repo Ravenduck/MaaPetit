@@ -15,6 +15,7 @@ use maapetit_maa::MaaState;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::sync::OnceLock;
+#[cfg(windows)]
 use std::time::Duration;
 
 /// 拒绝盘符根、UNC 根、相对路径与含 `.`/`..` 的路径，避免维护 CLI 把整盘 MXU* 项当成“当前安装”。
