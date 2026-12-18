@@ -2,13 +2,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from tests._support import ensure_runtime_stubs
-
-ensure_runtime_stubs()
-
-from daily.exploration import Exploration
-from daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
-from daily.runtime import Runtime
+from maapetit.agent.daily.exploration import Exploration
+from maapetit.agent.daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
+from maapetit.agent.daily.runtime import Runtime
 
 
 class TestInputVariation(unittest.TestCase):
@@ -18,7 +14,7 @@ class TestInputVariation(unittest.TestCase):
             (1, (126, 132), 270, 0.44),
         ):
             with self.subTest(index=index), patch(
-                "daily.input_variation.triangular", side_effect=lambda *args: args[index]
+                "maapetit.agent.daily.input_variation.triangular", side_effect=lambda *args: args[index]
             ):
                 self.assertEqual(point_in_box((100, 120, 40, 17)), point)
                 self.assertEqual(swipe_duration_ms(250), duration)
@@ -28,7 +24,7 @@ class TestInputVariation(unittest.TestCase):
                 self.assertLessEqual(post_action_delay(2), 2.06)
 
     def test_fast_actions_keep_the_requested_delay(self):
-        with patch("daily.input_variation.triangular") as sample:
+        with patch("maapetit.agent.daily.input_variation.triangular") as sample:
             for seconds in (0, 0.02, 0.08, 0.18):
                 self.assertEqual(post_action_delay(seconds), seconds)
             sample.assert_not_called()
@@ -36,7 +32,7 @@ class TestInputVariation(unittest.TestCase):
     def test_daily_and_dialogue_click_only_visible_targets(self):
         controller = Mock()
         controller.post_click.return_value.wait.return_value.succeeded = True
-        context = SimpleNamespace(tasker=SimpleNamespace(controller=controller, stopping=False))
+        context = SimpleNamespace(get_node_data=lambda _: {}, tasker=SimpleNamespace(controller=controller, stopping=False))
         daily = Runtime(context)
         assist = Exploration(context)
         adapter = Mock()

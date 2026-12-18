@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import paths from '../src/data/aggregatorWikiIcons.json';
-import { resolveAggregatorItemIcons, WIKI_ICON_BASE, WIKI_ICON_PATH } from '../src/components/aggregator/aggregatorIcons';
+import { buildAggregatorIconUrl, resolveAggregatorItemIcons, WIKI_ICON_BASE, WIKI_ICON_PATH } from '../src/components/aggregator/aggregatorIcons';
 import { AggregatorItemVisual, getItemVisualLayout } from '../src/components/aggregator/AggregatorItemVisual';
 
 const state = vi.hoisted(() => ({ failed: new Set<string>(), update: vi.fn() }));
@@ -52,27 +52,34 @@ describe('four-stage controlled item matching', () => {
   it('returns local-first safe URLs, deduplicates repeats and isolates cached results from callers', () => {
     const first = resolveAggregatorItemIcons('wanted', '原木、原木、水稻');
     expect(first.map(i => i.label)).toEqual(['原木', '水稻']);
-    expect(first.every(i => i.url === `/api/aggregator/icon?name=${encodeURIComponent(i.label)}`)).toBe(true);
+    expect(first.every(i => i.url === buildAggregatorIconUrl('/api', i.label, paths[i.label as keyof typeof paths]))).toBe(true);
     expect(first.every(i => i.fallbackUrl.startsWith(WIKI_ICON_BASE) && WIKI_ICON_PATH.test(i.fallbackUrl.slice(WIKI_ICON_BASE.length)))).toBe(true);
     first[0].label = 'mutated'; expect(resolveAggregatorItemIcons('wanted', '原木、原木、水稻')[0].label).toBe('原木');
   });
 });
-describe('compact card/list visual and error fallback', () => {
+describe('large card/list visual and error fallback', () => {
   const icons = resolveAggregatorItemIcons('shop', '小麦、水稻、辣椒、原木、石英、碎木');
   it('uses one, two, three/four and overflow layouts with accessible lazy images', () => {
     for (const count of [1, 2, 3, 4, 6]) {
       state.failed = new Set();
       const html = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, count) }));
       expect(html).toContain('loading="lazy"'); expect(html).toContain('decoding="async"'); expect(html).toContain('referrerPolicy="no-referrer"');
-      expect(html).toContain(count === 1 ? 'w-[68px]' : count === 2 ? 'w-[76px]' : 'w-[72px]');
+      expect(html).toContain('w-[72px] h-[72px] rounded-[10px] p-1');
+      if (count === 1) expect(html).toContain('w-full h-full');
       expect(html.match(/<img/g)).toHaveLength(count > 4 ? 3 : count);
       if (count === 6) expect(html).toContain('+3');
       if (count === 3) expect(html).toContain('col-span-2 justify-self-center');
     }
+    const listHtml = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, 1), variant: 'list' }));
+    expect(listHtml).toContain('w-[50px] h-[50px] @[1120px]:w-[54px] @[1120px]:h-[54px] @[1400px]:w-[58px] @[1400px]:h-[58px] rounded-[9px] p-[3px]');
+    expect(listHtml).toContain('w-full h-full');
+    const listTwoHtml = renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: icons.slice(0, 2), variant: 'list' }));
+    expect(listTwoHtml).toContain('w-[50px] h-[50px] @[1120px]:w-[54px] @[1120px]:h-[54px] @[1400px]:w-[58px] @[1400px]:h-[58px] rounded-[9px] p-[3px]');
+    expect(listTwoHtml).toContain('w-5 h-5 @[1120px]:w-[22px] @[1120px]:h-[22px] @[1400px]:w-6 @[1400px]:h-6');
     expect(getItemVisualLayout(icons, 'list').shown).toHaveLength(3);
     expect(getItemVisualLayout(icons, 'list').remaining).toBe(3);
   });
-  it('onError tries fallback once, then hides failed images and removes the empty visual', async () => {
+  it('onError tries fallback once, then hides failed images and falls back to neutral card placeholder or empty list slot', async () => {
     state.failed = new Set(); state.update.mockClear();
     const tree = AggregatorItemVisual({ icons });
     const images = tree!.props.children[0];
@@ -85,7 +92,10 @@ describe('compact card/list visual and error fallback', () => {
     expect(target.hidden).toBe(true);
     const next = state.update.mock.calls[0][0](new Set()); expect(next.has(icons[0].url)).toBe(true);
     state.failed = new Set(icons.map(i => i.url));
-    expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons }))).toBe('');
-    state.failed = new Set(); expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: [] }))).toBe('');
+    expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons }))).toContain('data-item-visual-empty="true"');
+    expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons, variant: 'list' }))).toBe('');
+    state.failed = new Set();
+    expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: [] }))).toContain('data-item-visual-empty="true"');
+    expect(renderToStaticMarkup(createElement(AggregatorItemVisual, { icons: [], variant: 'list' }))).toBe('');
   });
 });

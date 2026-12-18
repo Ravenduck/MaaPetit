@@ -4,9 +4,9 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
 
 ## Appearance & 8 Accent Palettes
 
-![Appearance settings: languages, themes, and 8 built-in accent colors](../../images/settings-appearance.png)
+![Appearance settings: languages, themes, and 8 built-in accent colors](../../images/settings-appearance-en.png)
 
-- **Language**: Choose `System`, `简体中文`, `繁體中文`, `English`, `日本語`, or `한국어`. Both Simplified Chinese and English cover the full desktop interface, system tray menu, Fishing Report, and all three planning workbenches (note that in-game OCR templates still target the Simplified Chinese game client).
+- **Language**: Choose `System`, `简体中文`, `繁體中文`, `English`, `日本語`, `한국어`, or `Tiếng Việt`. Both Simplified Chinese and English cover the full desktop interface, system tray menu, Fishing Report, and all three planning workbenches (note that in-game OCR templates still target the Simplified Chinese game client). Vietnamese is community-maintained: it covers the core interface, tasks and options, and official handbook names, and falls back to English for anything not yet translated.
 - **Theme**: Switch between `System`, `Light`, and `Dark` modes (also accessible via the sun/moon button in the top-right bar). Rarity tags, Fishing Report calendar heatmaps, workbench chips, and active button foregrounds automatically adapt contrast to the active theme.
 - **Accent Color**: Pick from **8 built-in accent presets**:
   - `Quece Sky` (default)
@@ -18,6 +18,25 @@ Click the gear icon in the top-right title bar to configure appearance themes, i
   - `Starry Indigo`
   - `Berry Crimson`
 - **Custom Accents & Background**: Define custom hex palettes under **Custom Accents**, or set a custom **Background Image** with adjustable **Background Opacity**.
+
+## Keep on Top & Pinned Opacity
+
+Click the pin button on the right side of the status bar to keep the whole MaaPetit window on top while you play, place crops or flowers, or check a guide and friendship levels without alt-tabbing. The popover exposes three options:
+
+- **Always on top**: pins the main window above everything else. This works with **windowed** and **borderless fullscreen** game modes.
+- **Click through while pinned** (on by default): while pinned the window ignores all mouse clicks, so they land on the game underneath — placing crops or flowers and tapping friendship prompts are never blocked. The toggle only applies while pinned and **is remembered** across restarts.
+- **Opacity** (40%–100%): applies only while pinned. Enabling click-through automatically brings translucency along — **80%** if you never moved the slider, otherwise the value you last set.
+
+To interact with the window itself while click-through is on, **hold `Alt`** to temporarily restore interaction (drag it, adjust opacity, unpin); click-through resumes as soon as you release the key.
+
+> [!IMPORTANT]
+> **The pin and opacity are never saved — only the click-through toggle is remembered.** Pin and translucency are transient display state: restarting the client always returns to an unpinned, fully opaque window, so you never come back to a pinned or half-transparent window you don't remember setting.
+>
+> **Exclusive fullscreen cannot be covered.** In that mode the game owns the display output directly and no regular topmost window can appear above it — a Windows limitation. Switch the game to **Windowed** or **Borderless Fullscreen** for the pinned window to float on top.
+>
+> While pinned, the client excludes its own window from screen capture and recording (`WDA_EXCLUDEFROMCAPTURE`) so it cannot pollute recognition frames when it overlaps the game; this is reverted when you unpin. As a result, screenshots or recordings of the MaaPetit window appear blank while pinned — that is expected.
+>
+> **Click-through and pinned opacity are Windows-only.** Other platforms offer just **Always on top**; those two options are not shown in the popover.
 
 ## Game Keybinds & Global Hotkeys
 
@@ -31,46 +50,79 @@ If you changed any default controls inside *Petit Planet*, keep them synced unde
 | **Backpack Key** (`GameKey_Backpack`) | `E (Recommended)`, `B`, `I`, `TAB` | `E` |
 | **Interact Key** (`GameKey_Interact`) | `F`, `E` | `F` |
 
-Configure client shortcuts under **Settings -> Hotkeys**:
+### Using hotkeys while playing
 
-| Action | Default Hotkey | Notes |
+In the desktop client, turn on **Settings → Hotkeys → Global hotkeys**. This setting is off by default, so keyboard shortcuts normally work only when MaaPetit has focus. When enabled, keep MaaPetit running and use the shortcuts while the game has focus, on a second monitor, or with MaaPetit minimized to the tray.
+
+| Default key | Action | When to use it |
 | --- | --- | --- |
-| **Start Tasks Hotkey** | `F10` | Supports single keys or modifier combos (`Ctrl+F10`); `F5` and `F12` are reserved |
-| **Stop Tasks Hotkey** | `F11` | Must differ from the Start Tasks hotkey |
-| **Toggle Resident Assist** | `F9` | Global hotkey; also accepts modifier combos and `Mouse Side 1`, `Mouse Side 2`, or `Middle Click` |
-| **Global hotkeys** | Off | When enabled, triggers **Start Tasks** even while MaaPetit is unfocused |
+| `F9` | Toggle Resident Assist | Select at least one feature in Resident Assist first. Holding and releasing the key toggles it only once. |
+| `F10` | Start the current task queue | Enable at least one runnable task first. |
+| `F11` | Stop tasks | Use while a task is running. |
 
-## Automation task files
+Click a key field and press a new key or combination such as `Ctrl+F10`. Use a different shortcut for each action and avoid `F5` and `F12`. On Windows, enabling global hotkeys also lets you assign the middle mouse button or either side button.
 
-On the desktop, open **Settings → Automation task files → Open file editor**. Choose a task, preset, option, pipeline, or the interface manifest. **Save** updates the selected file. **Save as** opens the copy for further editing. Restart MaaPetit to load changes to the installed configuration.
+**If a key does not respond**, check **Settings → Hotkeys** for a conflict. Choose another combination, or close the app using that key (including other copies of MaaPetit in the tray) and turn global hotkeys off and back on. Other registered shortcuts keep working. If the system delivers the key to MaaPetit, you can still use the affected keyboard shortcut with the client in focus.
+
+If the log shows that MaaPetit detected the start or stop hotkey, check the following entries for the game connection and task status. On Linux with Wayland, global shortcuts may be unreliable. Use the client buttons or tray menu instead.
 
 ## General & Local Web Server (`12701`)
 
-- **Startup & Tray** (`Settings -> General`): Configure **Minimize to tray on close**, **Launch at startup**, **Auto-execute on startup** (with optional **Also auto-execute on manual launch**), **Show Option Preview**, **Confirm delete actions**, **Clear Log Panel on Launch**, **Run Result Webhook**, **HDR Capture Compatibility (Windows)** (see [Connection, Display & HDR](connection.md)), and **Reset Window Layout**.
-- **Pair a browser.** Enable Web Server on the desktop and restart MaaPetit. Open the local address shown in Settings. Generate a pairing code on the desktop and enter it in the browser. A code expires after two minutes, five unsuccessful attempts, or one successful exchange. Pair each browser separately.
-- **Manage sessions.** Sessions expire after eight hours. Revoke all sessions from the desktop settings or restart the app to disconnect browsers, including live WebSocket streams.
-- **Task controls.** The panel supports logs, screenshots, queues, schedules, start, stop, append and pending-task updates. Configure executable paths, launch arguments, pre-actions, global options and developer tasks on the desktop. The desktop builds and executes each approved task using its installed definitions.
-- **Connect from another device.** Enable Allow LAN Access and restart MaaPetit. Run an HTTPS reverse proxy on the same computer. Preserve the public Host, overwrite the forwarded scheme and forward WebSocket upgrades. The application binds to loopback. Use the actual port shown in Settings if the default 12701 is occupied.
+- **Startup & Tray** (`Settings -> General`): Configure **Minimize to tray on close**, **Launch at startup**, **Auto-execute on startup** (with optional **Also auto-execute on manual launch**), **Show Option Preview**, **Confirm delete actions**, **Clear Log Panel on Launch**, **HDR Capture Compatibility (Windows)** (see [Connection, Display & HDR](connection.md)), and **Reset Window Layout**.
+- **Single instance per folder**: For the same system account, only one MaaPetit instance runs for a given app data directory at a time (on Windows and Linux this defaults to the install folder, so separate install folders still run independently; on macOS installs share `~/Library/Application Support/MXU` per account). If you double-click the app or shortcut while the window is minimized to the tray, MaaPetit restores and focuses the existing window instead of starting a second process that would duplicate WebView2 processes and shared log files.
+- **Release game window when idle** (`Settings -> General`, Windows only, on by default): While connected, MaaPetit keeps capturing the game window, which lowers the frame rate on screens that show the mouse cursor, such as the tool wheel or planet building. With this on, MaaPetit disconnects when tasks finish (the run log and task results are kept), reconnects when a task starts, and no longer connects at startup. Resident Assist is not affected. Turn it off to restore the previous behavior: connect at startup and stay connected.
+- **Web Server** is disabled by default. Enable it in Settings to serve the panel on the local computer, normally on port 12701.
 
-For example, resolve the following hostname to the desktop's LAN address, trust the Caddy instance's local CA on each client, and open `https://maapetit.home.arpa` to pair. Limit access to the proxy to the intended LAN.
+  - Select **Pair new device**. The code expires after two minutes or five failed attempts. Keep the QR code and pairing link private.
+  - On desktop, use the active port shown in **Current Access Address**. Server, port, and LAN access changes take effect after a restart. When several addresses are available, MaaPetit favors Ethernet and Wi-Fi. If your phone cannot connect, select the adapter on the same network as your phone. This choice affects **Copy**, **Open**, and the address used in the pairing dialog for QR codes and pairing links. The server keeps listening on the same interfaces.
 
-```caddyfile
-maapetit.home.arpa {
-    tls internal
-    reverse_proxy 127.0.0.1:12701 {
-        header_up X-Forwarded-Proto https
-    }
-}
-```
+| Wi-Fi recommended | Ethernet selected manually |
+| --- | --- |
+| ![Address list in light mode](../../images/web-server-light.png) | ![Selected Ethernet address in dark mode](../../images/web-server-dark.png) |
+
+> [!CAUTION]
+> Pair only devices you trust as local operators. They can view screenshots and logs, change settings and run tasks with the permissions of the MaaPetit process, including administrator privileges when elevated. Keep the pairing code and terminal output private. Do not expose the port to the public internet.
+
+## Headless service
+
+Run `./maapetitd.exe` on Windows or `./maapetitd.sh` on Linux from the full package in the game session. Keep the desktop session active. A fresh directory supports first-time setup in a browser. Only one host can own a data directory. Pair with the desktop server directly, or exit the desktop client before starting the daemon on that directory.
+
+Open `http://127.0.0.1:12701/` and enter the one-use code shown in the terminal or desktop settings. Sessions last up to eight hours from pairing, including time across restarts. Revoking a device disconnects its WebSockets.
+
+Use `--port` to select a port, `--base-dir` for the project directory, `--data-dir` for data and `--no-web` for the scheduler alone. To use a LAN, enable LAN access on desktop or pass `--allow-lan` to the daemon. Both bind only to loopback. Configure a trusted local HTTPS reverse proxy to preserve Host, overwrite `X-Forwarded-Proto` with `https` and forward WebSockets. QR links assume the LAN IP and the same port.
+
+The host compiles saved task IDs against local project definitions when starting, appending or updating tasks. Custom execution parameters and file editing require the desktop client.
+
+The scheduler records the first matching policy per instance and local minute before submission. It skips missed minutes and does not retry in the same minute after failure or restart. Automatic launch uses the saved startup instance and manual-launch preference. Unattended discovery supports one matching Win32 window or one Gamescope instance. The browser can select a registered pre-action or the project launcher. Register new programs, arguments and paths on the host. Complete Portal authorization in the game session. Check `debug/maapetitd.log` for errors. The log panel shows the latest 200 runs. Result delivery supports custom and legacy webhooks and QQ bots.
+
+In General settings, back up and restore shared settings or transfer JSON between hosts. Transfers exclude executable registrations, credentials, notification channels, proxies and background files. Browser log downloads contain client-visible logs. Export the full diagnostic archive locally.
+
+The browser can check official releases. Installation requires a matching Windows x64 portable package with a digest and both host executables in the project directory. Updates retain pairings when the host uses the same data directory.
+
+| Pair with the host using a one-time code | Choose starter instances on first use |
+| --- | --- |
+| ![Pair with the host using a one-time code](../../images/web-pairing.png) | ![Choose starter instances on first use](../../images/web-setup.png) |
 
 ## Online Incremental Updates & Proxy
 
-Open **Settings -> Update** to check for releases on the `Stable` or `Beta` channel:
+MaaPetit keeps automatic updates always enabled: new releases are checked and downloaded automatically, then installed and restarted once no task or resident assist is running. Open **Settings -> Update** and switch between the **Stable** and **Beta** channels to control update frequency and stability:
 
 - **MirrorChyan CDN**: Enter an optional **MirrorChyan CDK** to download small incremental `.patch.zip` updates over MirrorChyan's accelerated CDN.
 - **GitHub & Custom Mirrors**: Without a CDK, free updates automatically race built-in mirror routes against direct GitHub downloads and pick the fastest link. You can also list your own prefixes under **Custom GitHub Mirrors (Optional)** (and optionally enable **Skip speed test and use custom mirrors only**). Official SHA-256 hash verification applies to every download regardless of route.
 - **Network Proxy**: Supports HTTP and SOCKS5 proxies (for example `http://127.0.0.1:7890`) for GitHub update checks when no MirrorChyan CDK is configured.
+- **GitHub Token & Built-in Guide**: Unauthenticated requests to the GitHub API are rate-limited per egress IP (`60` per hour), so shared networks often hit "The GitHub route is rate-limited" while checking for updates. Enter a personal access token under **Settings -> Update -> GitHub Token (Optional)** to raise the limit to `5,000` per hour per account. If you are unsure how to create one, click **"How to get a token?"** next to the field to open the built-in guide, which walks through a fine-grained token (recommended) or a classic token in your interface language and links straight to the GitHub creation page with the name pre-filled.
+  - The guide also warns that a classic token should have **no scopes selected**. Checking `repo` would grant read and write access to all your private repositories, while this client only reads public release metadata, so a token without scopes is sufficient.
+  - The token is transmitted only once when you save it and is then held by your OS credential store. If you suspect a leak, deleting it in Settings is not enough — also revoke it on the GitHub token list page.
 
-## Logs & Local Diagnostics
+## Logs, Privacy & Optional Diagnostics
 
+- **Report this failure**: Open a failure from task details or a log entry. The report marks the failure with `>>>` and includes messages from nested tasks in the same run. When available, the form fills in the failed node and stage (Action or Recognition) and the captured frame size at the start of the flow. The capture may be scaled. You can edit both fields. Text and image reports include up to 10 entries on each side. The ZIP includes up to 25 on each side in `logs.txt`, including ordinary progress messages. The report keeps existing messages from this tab and fills any remaining space before the failure with matching framework events. If the logs are unavailable or the task cannot be identified, the report keeps the original messages. Collection stops at other task events. If no matching start and failure can be verified, only the confirmed failure entry is kept when available. Links are cleared on restart.
+- **Report a bug**: Open **Settings → Report a bug** to see failed or running tasks in the current tab, its 21 most recent errors or warnings, and available version and system information. **Refresh diagnostics** keeps your edits. Leaving the page clears the draft.
+- **Export report ZIP**: The ZIP includes `report.txt`, selected logs and any screenshots you add. Screenshots are optional. Expand the log list to check any entries beyond the preview. On desktop, **Include full diagnostics** is off by default. Select it only when requested by a developer. It runs **Export Logs** locally and attaches the result as `diagnostics.zip`, potentially including logs, settings and screenshots from other tasks. A successful export or disabling logs clears the selection. Disabling logs also removes them from the report and ZIP.
+- **Add screenshots**: Select, drop or paste up to three PNG, JPEG or WebP images, each up to 10 MB and 32 megapixels. Images stay on your device and are resized to at most 1920 pixels on the longer side. The client hides the usual UID area at the bottom right. Open each thumbnail and drag to cover other private details, especially on cropped screenshots. You can undo manual marks or remove the image. Leaving the page clears all screenshots.
 - **Export, Storage & Cache Cleanup** (`Settings -> Debug`): Click **Export Logs** to pack recent runtime logs and failure screenshots into a single `.zip` archive (capped at `24.5 MB`) ready to attach to a bug report. MaaPetit enables 7-day log retention, per-directory storage caps, and automatic startup cleanup of rebuildable WebView cache and orphaned update packages by default; you can inspect per-directory disk usage, adjust retention days, or clear logs and local caches with one click.
+- **Local diagnostics**. This fork removes automatic telemetry, diagnostic uploads and visual sampling. Local logs, diagnostic exports and user-configured notifications remain available.
+
+## Automation task files
+
+Open Settings → Automation task files in the desktop client to view, edit or save a copy of tasks, options, pipelines and `interface.json`. Saving checks JSON/JSONC syntax and external edits. Restart to load changes to bundled files. Save a copy before updating.

@@ -21,17 +21,13 @@ vi.mock('@/utils/backendApi', () => ({
 vi.mock('@/services/wsService', () => ({
   onMaaCallback: vi.fn(() => () => {}),
 }));
+vi.mock('@/services/configService', () => ({ configRevision: () => 3 }));
 vi.mock('@/stores/appStore', () => ({
   useAppStore: {
     getState: () => ({
       devMode: false,
-      // A profile saved by an older release can still contain these preferences.
-      helpImproveSoftware: true,
-      helpImproveRouteTelemetry: true,
-      helpImproveCoastalSamples: true,
       projectInterface: {
         version: '0.2.2',
-        telemetry: { sentry: { coastal_sample_endpoint: 'https://example.invalid/collect' } },
         task: [{ name: 'fishing_coastal', entry: 'MaaPetit_CoastalFishing' }],
       },
       setMaaInitialized: vi.fn(),
@@ -39,7 +35,6 @@ vi.mock('@/stores/appStore', () => ({
   },
 }));
 
-import { invoke } from '@tauri-apps/api/core';
 import { formatUuidV4FromBytes, randomUUID } from '@/utils/randomUUID';
 // Import real maaService via relative path (bypassing vitest.config.ts `@/services/maaService` stub).
 import { maaService } from '../src/services/maaService';
@@ -97,24 +92,56 @@ describe('randomUUID non-secure context compatibility', () => {
     expect(randomUUID(undefined)).toMatch(UUID_V4_RE);
   });
 
-  it('builds the desktop run plan without restoring legacy upload options', async () => {
-    vi.stubGlobal('window', { __TAURI__: {} });
-    vi.stubGlobal('document', { documentElement: { dataset: {} } });
-    vi.mocked(invoke).mockResolvedValueOnce({ instances: {} }).mockResolvedValueOnce([42]);
-    try {
-      expect(await maaService.startTasks('group', [{ entry: 'daily', pipeline_override: '{}' }],
-        [{ child_exec: 'local-agent' }])).toEqual([42]);
-      const [, args] = vi.mocked(invoke).mock.calls.at(-1)!;
-      const env = args!.piEnvs as Record<string,string>;
-      expect(Object.keys(env).sort()).toEqual(['PI_MAAPETIT_DEV_MODE', 'PI_MAAPETIT_RUN_PLAN']);
-      expect(JSON.parse(env.PI_MAAPETIT_RUN_PLAN)).toEqual({
-        schema_version: 1, id: expect.stringMatching(UUID_V4_RE), instance: 'group', entries: ['daily'],
-      });
-    } finally { vi.unstubAllGlobals(); }
-  });
+  it('allows maaService.startTasks to submit HTTP task start when crypto.randomUUID is absent', async () => {
+    const realGetRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+    Object.defineProperty(globalThis, 'crypto', {
+      configurable: true,
+      value: { getRandomValues: realGetRandomValues },
+    });
+    const dataset: Record<string, string | undefined> = {};
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: { documentElement: { dataset } },
+    });
 
-  it('keeps the executor configuration on the desktop', async () => {
-    await expect(maaService.startTasks('inst', [])).rejects.toThrow('面板任务列表');
-    expect(apiPostMock).not.toHaveBeenCalled();
+    apiGetMock.mockResolvedValue({
+      instances: {
+        'inst-lan': {
+          connected: true,
+          resource_loaded: true,
+          tasker_inited: true,
+          is_running: false,
+          task_run_state: {
+            statuses: {},
+            mappings: {},
+            pending_task_ids: [],
+            current_task_index: 0,
+            overall_status: null,
+          },
+        },
+      },
+      cached_adb_devices: [],
+      cached_win32_windows: [],
+      cached_wlroots_sockets: [],
+      cached_gamescope_instances: [],
+    });
+    apiPostMock.mockResolvedValue({ taskIds: [42] });
+
+    const taskIds = await maaService.startTasks(
+      'inst-lan',
+      [{ entry: 'MaaPetit_CoastalFishing', pipeline_override: '{}', selected_task_id: 'fishing' }],
+      [{ child_exec: './python/python.exe', child_args: ['-u', '-m', 'maapetit.agent'] }],
+      'D:\\MaaPetit', undefined, undefined, undefined, 'r', 3,
+    );
+
+    expect(taskIds).toEqual([42]);
+    expect(dataset.maapetitStarting).toBeUndefined();
+    expect(apiPostMock).toHaveBeenCalledTimes(1);
+    const [endpoint, body] = apiPostMock.mock.calls[0] as [
+      string,
+      { pi_envs: Record<string, string> },
+    ];
+    expect(endpoint).toBe('/maa/instances/inst-lan/tasks/start');
+    expect(body).toEqual({ selected: ['fishing'], run_id: 'r', saved_revision: 3 });
   });
 });

@@ -2,18 +2,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import re
 import unittest
 
-try:
-    from tests._support import ROOT, ensure_paths
-except ImportError:
-    from _support import ROOT, ensure_paths
-
-ensure_paths()
-import game_keys
+from maapetit.agent import game_keys
+import incremental
 import publish_release
-import start_game
+from maapetit.agent import start_game
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestConfigAndWindowConsistency(unittest.TestCase):
@@ -46,9 +44,19 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
             for option in task.get("option", []):
                 self.assertIn(option, all_options, f"{context} references unknown option {option!r}")
 
-        self.assertIn("fishing_spot", all_tasks)
+        self.assertNotIn("fishing_spot", all_tasks)
+        self.assertNotIn("MaaPetit_Fishing", pipeline_entries)
+        self.assertNotIn("Fishing", {p["name"] for p in presets})
+        pond, = (p for p in presets if p["name"] == "InlandLakeFishing")
+        self.assertEqual(pond["task"], [
+            {"name": "fishing_inland_lake", "enabled": True},
+            {"name": "close_game", "enabled": False},
+        ])
+        self.assertFalse(any(key.startswith("Fishing_") for key in all_options))
+        self.assertIn("fishing_inland_lake", all_tasks)
+        self.assertIn("fishing_bazaar_bridge", all_tasks)
         self.assertIn("fishing_coastal", all_tasks)
-        self.assertIn("Fishing_TargetQuality", all_options)
+        self.assertIn("InlandLakeFishing_TargetQuality", all_options)
         self.assertIn("CoastalFishing_TargetQuality", all_options)
 
         for preset in presets:
@@ -110,12 +118,12 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
         interface = json.loads((ROOT / "interface.json").read_text(encoding="utf-8"))
         iface_re = re.compile(interface["controller"][0]["win32"]["window_regex"])
 
-        close_src = (ROOT / "agent" / "action" / "close_game.py").read_text(encoding="utf-8")
+        close_src = (ROOT / "src" / "maapetit" / "agent" / "action" / "close_game.py").read_text(encoding="utf-8")
         close_match = re.search(r'TITLE_PATTERN\s*=\s*re\.compile\(r"([^"]+)"\)', close_src)
         self.assertIsNotNone(close_match)
         close_re = re.compile(close_match.group(1))
 
-        ctrl_src = (ROOT / "agent" / "navigation" / "controller.py").read_text(encoding="utf-8")
+        ctrl_src = (ROOT / "src" / "maapetit" / "agent" / "navigation" / "controller.py").read_text(encoding="utf-8")
         ctrl_match = re.search(r're\.fullmatch\(r"([^"]+)",\s*title\.value\)', ctrl_src)
         self.assertIsNotNone(ctrl_match)
         ctrl_re = re.compile(ctrl_match.group(1))
@@ -214,6 +222,30 @@ class TestConfigAndWindowConsistency(unittest.TestCase):
             {"version": "0.1.17-beta.1", "files": {"interface.json": h_a, "MaaPetit.exe": h_b}}
         )
         self.assertEqual(snap["version"], "0.1.17-beta.1")
+
+    def test_start_game_configure_maafw_dir_falls_back_when_unpacked(self) -> None:
+        import os
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = {"MAAFW_BINARY_PATH": str(root / "missing")}
+            with mock.patch.dict(os.environ, env), mock.patch.object(
+                start_game, "ROOT", root
+            ), mock.patch.object(Path, "cwd", return_value=root):
+                self.assertIsNone(start_game._configure_maafw_dir())
+                self.assertNotIn("MAAFW_BINARY_PATH", os.environ)
+
+                maafw_dir = root / "maafw"
+                maafw_dir.mkdir()
+                self.assertEqual(start_game._configure_maafw_dir(), maafw_dir)
+                self.assertEqual(os.environ.get("MAAFW_BINARY_PATH"), str(maafw_dir))
+
+
+    def test_incremental_checked_path_rejects_debug_exports(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Invalid runtime file path"):
+            incremental.checked_path("debug_exports/a.zip")
 
 
 if __name__ == "__main__":

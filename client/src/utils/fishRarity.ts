@@ -6,6 +6,8 @@
  * - 未来新版本新增鱼种的运行时起鱼品质回退（来自统计账本记录的 `fish_rarity`）。
  */
 
+import i18n from '@/i18n';
+
 export type FishRarity = 'gold' | 'purple' | 'normal';
 
 const GOLD_FISH_NAMES = new Set<string>([
@@ -50,6 +52,7 @@ const GOLD_FISH_NAMES = new Set<string>([
   '孔雀鲆',
   '黑鲔',
   '黄金突额隆头鱼',
+  '金黄突额隆头鱼',
 ]);
 
 const PURPLE_FISH_NAMES = new Set<string>([
@@ -196,11 +199,63 @@ const TRAD_TO_SIMP: Record<string, string> = {
   體: '体',
   烏: '乌',
   鰣: '鲥',
+  魨: '鲀',
+  鮃: '鲆',
+  鰨: '鳎',
+  鰺: '鲹',
+  鱂: '鳉',
+  鯷: '鳀',
+  鰟: '鳑',
+  鮍: '鲏',
+  鱧: '鳢',
+  鸚: '鹦',
+  鰓: '鳃',
+  馬: '马',
+  羅: '罗',
+  燈: '灯',
+  燭: '烛',
+  櫻: '樱',
+  單: '单',
+  圖: '图',
+  寶: '宝',
+  寫: '写',
+  淺: '浅',
+  蓋: '盖',
+  軟: '软',
+  鈍: '钝',
+  錦: '锦',
+  鑷: '镊',
+  鑽: '钻',
+  間: '间',
+  陰: '阴',
+  陽: '阳',
+  電: '电',
+  額: '额',
+  齒: '齿',
+  藥: '药',
+  車: '车',
+  豬: '猪',
+  費: '费',
+  獅: '狮',
+  橫: '横',
+  擬: '拟',
+  繩: '绳',
+  鉤: '钩',
+  閃: '闪',
+  圓: '圆',
+  吳: '吴',
+  紀: '纪',
+  釘: '钉',
 };
 
 const OCR_FISH_ALIASES: Record<string, string> = {
   赤红: '赤魟',
+  赤钉: '赤魟',
+  赤杠: '赤魟',
+  赤缸: '赤魟',
   花尾燕红: '花尾燕魟',
+  花尾燕钉: '花尾燕魟',
+  花尾燕杠: '花尾燕魟',
   豹纹红: '豹纹魟',
   鞭尾红: '鞭尾魟',
   黑斑条尾红: '黑斑条尾魟',
@@ -220,9 +275,22 @@ const OCR_FISH_ALIASES: Record<string, string> = {
   红杉鱼: '红衫鱼',
   玫瑰䰾: '玫瑰鿕',
   玫瑰鲃: '玫瑰鿕',
+  玫瑰鲏: '玫瑰鿕',
+  彩石螃鲏: '彩石鳑鲏',
+  彩石螃皱: '彩石鳑鲏',
+  彩石鳑皱: '彩石鳑鲏',
+  彩石旁鲏: '彩石鳑鲏',
+  彩石旁皱: '彩石鳑鲏',
+  彩虹鳞: '彩虹鱥',
+  黄金鲽鱼: '黄金蝶鱼',
+  彩虹鳅: '彩虹鱥',
+  花鲻: '花鮨',
+  豹鲽: '豹鳎',
+  青鳝: '青鳉',
+  鰶鱼: '鳀鱼',
 };
 
-function normalizeFishLookupName(name: string): string {
+export function normalizeFishLookupName(name: string): string {
   const trimmed = name.trim();
   if (!trimmed) return '';
   if (
@@ -273,15 +341,38 @@ export function countFishMapByRarity(
   return { gold, purple, normal };
 }
 
+/** Compact count for the active UI language: Chinese keeps the `1.2w` (万) form, others use Intl compact notation. */
+export function formatCompactFishCount(total: number): string {
+  const language = i18n.language || 'zh-CN';
+  if (total >= 10000) {
+    if (language.toLowerCase().startsWith('zh')) return `${(total / 10000).toFixed(1)}w`;
+    return new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(total);
+  }
+  return total.toLocaleString(language);
+}
+
+/**
+ * Dropdown option label. `name` stays the Chinese ledger key (rarity lookup); pass `displayName`
+ * (e.g. `localizedCreatureName(name, i18n.language)`) to show a localized fish name.
+ */
 export function formatFishSelectOption(
   name: string,
   total: number,
   recordedRarity?: string | null,
+  displayName: string = name,
 ): string {
   const rarity = getFishRarity(name, recordedRarity);
-  const prefix = rarity === 'gold' ? '【金】' : rarity === 'purple' ? '【紫】' : '';
-  const compact = total >= 10000 ? `${(total / 10000).toFixed(1)}w` : total.toLocaleString('zh-CN');
-  return `${prefix}${name}（累计 ${compact}）`;
+  const prefix =
+    rarity === 'gold'
+      ? i18n.t('stats.fishing.rarity.gold.prefix')
+      : rarity === 'purple'
+        ? i18n.t('stats.fishing.rarity.purple.prefix')
+        : '';
+  return i18n.t('stats.fishing.rarity.selectOption', {
+    prefix,
+    name: displayName,
+    total: formatCompactFishCount(total),
+  });
 }
 
 export const FISH_RARITY_META: Record<
@@ -298,8 +389,12 @@ export const FISH_RARITY_META: Record<
   }
 > = {
   gold: {
-    short: '金',
-    label: '金色品质',
+    get short() {
+      return i18n.t('stats.fishing.rarity.gold.short');
+    },
+    get label() {
+      return i18n.t('stats.fishing.rarity.gold.label');
+    },
     badgeClass:
       'border border-amber-500/45 bg-amber-500/20 text-amber-700 dark:text-amber-300',
     chipClass:
@@ -311,8 +406,12 @@ export const FISH_RARITY_META: Record<
     textClass: 'text-amber-700 dark:text-amber-300',
   },
   purple: {
-    short: '紫',
-    label: '紫色品质',
+    get short() {
+      return i18n.t('stats.fishing.rarity.purple.short');
+    },
+    get label() {
+      return i18n.t('stats.fishing.rarity.purple.label');
+    },
     badgeClass:
       'border border-purple-500/40 bg-purple-500/18 text-purple-700 dark:text-purple-300',
     chipClass:

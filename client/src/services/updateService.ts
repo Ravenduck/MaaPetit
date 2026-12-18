@@ -5,8 +5,9 @@ import type { DownloadProgress, UpdateInfo } from '@/stores/appStore';
 import type { FullUpdatePackage, GitHubFetchError } from '@/stores/types';
 import { useAppStore } from '@/stores/appStore';
 import type { ProxySettings, UpdateChannel } from '@/types/config';
-import { loggers } from '@/utils/logger';
-import { getCacheDir, joinPath } from '@/utils/paths';
+import { getApiBase } from '@/utils/backendApi';
+import { flushFileLogs, loggers } from '@/utils/logger';
+import { detectPlatform, getCacheDir, isTauri, joinPath } from '@/utils/paths';
 import { invoke } from '@tauri-apps/api/core';
 import { dirname } from '@tauri-apps/api/path';
 import { exists } from '@tauri-apps/plugin-fs';
@@ -27,6 +28,19 @@ let downloadGeneration = 0;
 // 安装互斥锁，防止并发 installUpdate 导致目录竞争。
 // 重复调用应等待同一个进行中的安装结果，而不是直接返回 false 让调用方误判为安装失败。
 let installPromise: Promise<boolean> | null = null;
+
+/**
+ * 当前平台是否存在可由应用内自动下载并安装的更新包。
+ *
+ * - Linux：目前没有应用内就地升级链，Mirror酱对 `os=linux` 返回 `code: 8001`；
+ * - macOS：已签名的 `.app` 需从 GitHub Releases 下载 DMG 整体替换，不走应用内静默覆盖/自动弹窗；
+ *
+ * 因此在非 Windows 平台上「检查更新」仅用于比对并提示上游新版本，不亮 8001 错误标，也不自动触发后台下载安装。
+ */
+export function platformHasInstallableUpdate(os?: string): boolean {
+  const effectiveOS = os ?? (useAppStore.getState().backendOS || undefined);
+  return detectPlatform(effectiveOS) === 'windows';
+}
 
 /**
  * 将文件移动到 cache/old 文件夹（调用 Rust 端统一实现）
@@ -482,7 +496,7 @@ async function getGitHubReleaseByVersion(
 
 /**
  * 获取直接下载链接的文件扩展名列表
- * Windows 只尝试 .zip，Linux/macOS 尝试多种格式
+ * macOS 优先通过 DMG 整体替换应用，其他平台沿用压缩包或安装器。
  */
 function getDownloadExtensions(): string[] {
   const os = getOS();
@@ -491,7 +505,7 @@ function getDownloadExtensions(): string[] {
   } else if (os === 'linux') {
     return ['.zip', '.tar.gz'];
   } else if (os === 'darwin') {
-    return ['.zip', '.tar.gz', '.dmg'];
+    return ['.dmg', '.zip'];
   } else {
     return ['.zip'];
   }
@@ -614,6 +628,11 @@ export async function matchGitHubAsset(assets: GitHubAsset[]): Promise<GitHubAss
 
   if (candidates.length === 0) {
     return null;
+  }
+
+  // Replace the signed macOS app as a unit through its DMG installer only (never fall back to ZIP).
+  if (getOS() === 'darwin') {
+    return candidates.find(asset => /\.dmg$/i.test(asset.name)) ?? null;
   }
 
   // Archives are the in-app updater input. Installers are only a last resort,
@@ -1132,8 +1151,10 @@ async function installUpdatePackage(options: InstallUpdateOptions): Promise<bool
     onProgress?.('opening', zipPath);
 
     try {
-      // 在 Unix 系统上设置执行权限（Windows 上此调用无操作）
-      await invoke('set_executable', { filePath: zipPath });
+      // 在 Unix 系统上为可执行安装包设置执行权限（.dmg 磁盘镜像无需 chmod +x，Windows 上无操作）
+      if (!zipPath.toLowerCase().endsWith('.dmg')) {
+        await invoke('set_executable', { filePath: zipPath });
+      }
 
       await openPath(zipPath);
       log.info('已打开安装程序');
@@ -1427,16 +1448,54 @@ export function setLastSeenAppVersion(version: string): void {
   }
 }
 
-export function extractChangelogForVersion(markdown: string, version: string): string {
-  const target = version.replace(/^v/i, '').toLowerCase();
+export interface ChangelogEntry {
+  version: string;
+  date: string;
+  body: string;
+}
+
+export function normalizeChangelogVersion(version: string | undefined | null): string {
+  return (version ?? '').trim().replace(/^v/i, '');
+}
+
+export function parseChangelogEntries(markdown: string): ChangelogEntry[] {
+  if (!markdown) return [];
   const sections = markdown.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').split(/^## /m);
+  const entries: ChangelogEntry[] = [];
   for (const section of sections.slice(1)) {
-    const heading = section.match(/^\[v?([^\]]+)\][^\n]*(?:\n|$)/i);
-    if (heading && heading[1].toLowerCase() === target) {
-      return section.slice(heading[0].length).trim();
-    }
+    const heading = section.match(/^\[v?([^\]]+)\](?:[ \t]*-[ \t]*([^\n]+?))?[ \t]*(?:\n|$)/i);
+    if (!heading) continue;
+    const version = heading[1].trim();
+    const date = (heading[2] ?? '').trim();
+    const body = section.slice(heading[0].length).trim();
+    if (!version || !body) continue;
+    entries.push({ version, date, body });
   }
-  return '';
+  return entries;
+}
+
+export function findChangelogEntryForVersion(
+  entries: readonly ChangelogEntry[],
+  version: string | undefined | null,
+): ChangelogEntry | null {
+  const target = normalizeChangelogVersion(version).toLowerCase();
+  if (!target) return null;
+  return entries.find((entry) => entry.version.toLowerCase() === target) ?? null;
+}
+
+export function extractChangelogForVersion(markdown: string, version: string): string {
+  return findChangelogEntryForVersion(parseChangelogEntries(markdown), version)?.body ?? '';
+}
+
+export async function loadLocalChangelog(): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>('read_local_file', { filename: 'CHANGELOG.md' });
+  }
+  const response = await fetch(`${getApiBase()}/local-file?path=CHANGELOG.md`);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return await response.text();
 }
 
 export function resolveUpdateCompletion(
@@ -1542,7 +1601,7 @@ export function clearPendingUpdateInfo(): void {
  * 先等待配置落盘，再交由后端优雅停服、清理 Agent 子进程并重启，
  * 避免旧进程尚未释放端口或残留子进程导致新进程端口顺延。
  */
-export async function restartApp(): Promise<void> {
+export async function restartApp({ afterUpdate = false } = {}): Promise<void> {
   try {
     const { flushSaveConfigAsync } = await import('@/stores/appStore.ts');
     await flushSaveConfigAsync();
@@ -1550,10 +1609,14 @@ export async function restartApp(): Promise<void> {
     log.warn('重启前同步保存配置失败（继续重启）:', error);
   }
 
+  // 重启会终止当前进程，先把防抖窗口内的文件日志刷盘。
+  await flushFileLogs(1500);
+
   try {
     const { invoke } = await import('@tauri-apps/api/core');
-    await invoke('restart_app');
+    await invoke('restart_app', { afterUpdate });
   } catch (error) {
+    if (afterUpdate) throw error;
     log.warn('restart_app 命令调用失败，回退 relaunch:', error);
     try {
       const { relaunch } = await import('@tauri-apps/plugin-process');

@@ -1,71 +1,106 @@
+import { command } from '@/services/hostClient';
+import { automaticWeixin, currentWeixin, handleWeixinResult } from '@/utils/weixinSession';
 import { invoke } from '@tauri-apps/api/core';
 import { useAppStore } from '@/stores/appStore';
-import type { LastNotificationDispatch } from '@/stores/types';
-import type { ExternalNotificationConfig } from '@/types/config';
+import type { ChannelDeliveryResult, DeliverySource } from '@/stores/types';
+import type { ExternalNotificationConfig, ExternalNotificationDeliverySettings } from '@/types/config';
+import { withFieldDefaults } from '@/utils/notificationConfig';
+import type { NotificationReport } from '@/utils/notificationReport';
+import { escapeQqLine, renderQqMarkdown } from '@/utils/notificationRenderers';
+import { notificationSecrets, sanitizeNotificationText } from '@/utils/notificationText';
+import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
+import { normalizeDeliveryResult, type LegacyChannelResult } from '@/utils/notificationDeliveryHistory';
+import { isChannelLocked } from '@/utils/lockedSecrets';
 
-const log = loggers.app;
-
-interface ChannelResult {
-  id: string;
-  type: string;
-  success: boolean;
-  error?: string | null;
+async function deliver(
+  configs: { id: string; type: string }[],
+  source: DeliverySource,
+  send: () => Promise<(ChannelDeliveryResult | LegacyChannelResult)[]>,
+): Promise<boolean> {
+  if (!configs.length) return false;
+  const generation = useAppStore.getState().beginNotificationDispatch(configs.map(({ id }) => id), source);
+  let results: ChannelDeliveryResult[];
+  try {
+    results = (await send()).map(normalizeDeliveryResult);
+  } catch {
+    // The IPC response may have been lost after the backend started sending.
+    results = configs.map(({ id, type }) => normalizeDeliveryResult({ id, type, success: false }));
+  }
+  results.forEach(handleWeixinResult);
+  if (results.some(result => !result.success && !(result.type === 'clawbotLive' && result.safeErrorCode === 'weixin_candidate'))) {
+    loggers.app.warn(i18n.t('notificationReport.reportDispatchError'));
+  }
+  useAppStore.getState().finishNotificationDispatch(generation, results, source);
+  return results.some(({ success }) => success);
 }
 
-function recordDispatch(
-  total: number,
-  ok: number,
-  failures: LastNotificationDispatch['failures'],
-  source: LastNotificationDispatch['source'],
-): void {
-  useAppStore.getState().setLastNotificationDispatch({
-    at: Date.now(),
-    ok,
-    total,
-    failures,
-    source,
-  });
+type DeliveryContext =
+  | { report: NotificationReport; delivery: ExternalNotificationDeliverySettings; weixinId?: string }
+  | { multilineContent: true };
+
+function reportRecipient(source: DeliverySource, context?: DeliveryContext) {
+  // Shopping reminders also use the run source, but have no verified report recipient.
+  if (source !== 'run' || !context || !('report' in context) || !context.weixinId) return null;
+  const current = automaticWeixin();
+  return current?.id === context.weixinId ? current : null;
 }
 
-/**
- * 向已配置的外部通知渠道分发一条消息（运行结果通知、定时启动失败通知共用）。
- * 只负责发送与失败日志；是否启用、投递条件（sendWhenComplete / sendWhenError）
- * 由调用方按场景判断。发送失败不抛错，不影响调用方主流程。
- * 发送结果写入内存态 `lastNotificationDispatch`，供设置页展示「最近一次发送」。
- */
-export async function dispatchExternalNotification(
+function formatMarkdown(
+  configs: ExternalNotificationConfig[], title: string, content: string, context?: DeliveryContext,
+) {
+  if (context && 'report' in context) return renderQqMarkdown(context.report, context.delivery);
+  const secrets = notificationSecrets(configs);
+  const lines = context?.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
+  return lines.map(line => escapeQqLine(sanitizeNotificationText(line, 256, secrets))).join('\n');
+}
+
+export function dispatchExternalNotification(
   configs: ExternalNotificationConfig[],
   title: string,
   content: string,
-  source: LastNotificationDispatch['source'] = 'run',
-): Promise<void> {
-  if (configs.length === 0) return;
-  try {
-    const channelResults = await invoke<ChannelResult[]>('send_external_notifications', {
-      configs,
-      title,
-      content,
-    });
-    const failures: LastNotificationDispatch['failures'] = [];
-    for (const channelResult of channelResults) {
-      if (!channelResult.success) {
-        failures.push({
-          id: channelResult.id,
-          type: channelResult.type,
-          error: channelResult.error ?? null,
-        });
-        log.warn(`外部通知发送失败 (${channelResult.type}):`, channelResult.error ?? '');
-      }
-    }
-    recordDispatch(channelResults.length, channelResults.length - failures.length, failures, source);
-  } catch (error) {
-    log.warn('外部通知发送失败:', error);
-    recordDispatch(
-      configs.length,
-      0,
-      configs.map((config) => ({ id: config.id, type: config.type, error: String(error) })),
-      source,
+  source: DeliverySource = 'run',
+  context?: DeliveryContext,
+): Promise<boolean> {
+  const state = useAppStore.getState();
+  const storeConfigs = state.externalNotification?.configs;
+  const enabledConfigs = configs.filter((config, index) => {
+    const storeIdx = storeConfigs ? storeConfigs.indexOf(config) : index;
+    return (
+      config.enabled !== false &&
+      !isChannelLocked(state.lockedSecrets, config.id, storeIdx >= 0 ? storeIdx : index)
     );
+  });
+  const wx = reportRecipient(source, context);
+  return deliver(wx ? [...enabledConfigs, wx] : enabledConfigs, source, () => {
+    let markdown: string | undefined;
+    const channels = enabledConfigs.map((raw) => {
+      const config = withFieldDefaults(raw);
+      if (config.type !== 'qqBot' || config.format !== 'markdown') return config;
+      markdown ??= formatMarkdown(configs, title, content, context);
+      return { ...config, qqMarkdown: markdown };
+    });
+    return invoke<ChannelDeliveryResult[]>('send_external_notifications_v2', { configs: wx ? [...channels, wx] : channels, title, content });
+  });
+}
+
+export function testExternalNotification(config: ExternalNotificationConfig, locale?: string) {
+  const state = useAppStore.getState();
+  const idx = state.externalNotification?.configs?.indexOf(config) ?? -1;
+  if (isChannelLocked(state.lockedSecrets, config.id, idx >= 0 ? idx : undefined)) {
+    return Promise.resolve();
   }
+  return testChannel(withFieldDefaults(config), locale);
+}
+
+export function testWeixinNotification(id: string, locale?: string) {
+  const config = currentWeixin();
+  if (config?.id === id) return testChannel(config, locale);
+}
+
+async function testChannel(config: { id: string; type: string }, locale?: string) {
+  if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
+  return deliver([config], 'test', async () => [
+    await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
+  ]);
 }

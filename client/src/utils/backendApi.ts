@@ -52,7 +52,6 @@ async function parseJsonSafe<T>(resp: Response): Promise<T> {
 export async function apiGet<T>(path: string): Promise<T> {
   const url = `${getApiBase()}${path}`;
   const resp = await fetch(url);
-  if (resp.status === 401) window.dispatchEvent(new Event('panel-session-ended'));
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
     throw new Error(`API GET ${path} failed (${resp.status}): ${text}`);
@@ -70,10 +69,17 @@ export async function apiPut<T>(path: string, body: unknown): Promise<T> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   });
-  if (resp.status === 401) window.dispatchEvent(new Event('panel-session-ended'));
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
-    throw new Error(`API PUT ${path} failed (${resp.status}): ${text}`);
+    let detail: unknown;
+    try {
+      detail = JSON.parse(text)?.detail;
+    } catch {
+      // A reverse proxy can return a non-JSON error.
+    }
+    throw Object.assign(new Error(`API PUT ${path} failed (${resp.status}): ${text}`), {
+      status: resp.status, detail,
+    });
   }
   return parseJsonSafe<T>(resp);
 }
@@ -88,7 +94,6 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
     headers: body ? { 'Content-Type': 'application/json' } : {},
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (resp.status === 401) window.dispatchEvent(new Event('panel-session-ended'));
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
     throw new Error(`API POST ${path} failed (${resp.status}): ${text}`);
@@ -102,7 +107,6 @@ export async function apiPost<T>(path: string, body?: unknown): Promise<T> {
 export async function apiDelete(path: string): Promise<void> {
   const url = `${getApiBase()}${path}`;
   const resp = await fetch(url, { method: 'DELETE' });
-  if (resp.status === 401) window.dispatchEvent(new Event('panel-session-ended'));
   if (!resp.ok) {
     const text = await resp.text().catch(() => resp.statusText);
     throw new Error(`API DELETE ${path} failed (${resp.status}): ${text}`);

@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useRef, type ReactNode } from 'react';
 import { ArrowLeft } from 'lucide-react';
 import clsx from 'clsx';
+import { SelectionIndicator } from './SelectionIndicator';
 
 type IconType = React.ComponentType<{ className?: string }>;
 
@@ -69,17 +70,20 @@ export function Stat({ label, value, detail, warn }: { label: string; value: Rea
   </div>;
 }
 
-export function Segmented<T extends string>({ value, options, onChange, label }: {
+export function Segmented<T extends string>({ value, options, onChange, label, className }: {
   value: T;
   options: readonly (readonly [T, string])[];
   onChange: (value: T) => void;
   label: string;
+  className?: string;
 }) {
-  return <div role="group" aria-label={label} className="inline-flex shrink-0 rounded-lg border border-border bg-bg-secondary p-0.5">
-    {options.map(([id, text]) => <button key={id} type="button" onClick={() => onChange(id)} aria-pressed={value === id}
-      className={clsx('rounded-md px-3 py-1 text-xs transition-colors', value === id ? 'bg-accent/10 font-medium text-accent' : 'text-text-secondary hover:bg-bg-hover')}>{text}</button>)}
+  const containerRef = useRef<HTMLDivElement>(null);
+  return <div ref={containerRef} role="group" aria-label={label} className={clsx('mp-segmented mp-has-selection-indicator shrink-0', className)}>
+    <SelectionIndicator containerRef={containerRef} activeKey={value} variant="segmented" />
+    {options.map(([id, text]) => <button key={id} type="button" data-selection-key={id} onClick={() => onChange(id)} aria-pressed={value === id}
+      className={clsx('mp-seg-item relative z-[1]', value === id && 'active')}>{text}</button>)}
   </div>;
 }
 
-export const primaryButton = 'inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-1.5 text-xs font-medium text-on-accent hover:bg-accent-hover disabled:opacity-40';
-export const secondaryButton = 'inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-bg-hover disabled:opacity-40';
+export const primaryButton = 'mp-btn mp-btn-sm mp-btn-primary';
+export const secondaryButton = 'mp-btn mp-btn-sm';

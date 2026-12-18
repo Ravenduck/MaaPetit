@@ -5,11 +5,9 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from tests._support import ensure_runtime_stubs
 
-ensure_runtime_stubs()
-
-from diagnostics import diagnostic_image
+from maapetit.agent import fishing_shared as fs_mod
+from maapetit.agent.diagnostics import diagnostic_image
 
 
 class TestDiagnosticUidMask(unittest.TestCase):
@@ -42,8 +40,8 @@ class TestLocalTaskResults(unittest.TestCase):
         from collections import Counter
         from types import SimpleNamespace
         import numpy as np
-        import action.bazaar_bridge_fishing as bf_mod
-        import coastal_vision as cv_mod
+        from maapetit.agent.action import bazaar_bridge_fishing as bf_mod
+        from maapetit.agent import coastal_vision as cv_mod
 
         action = bf_mod.BazaarBridgeFishingAction()
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -58,7 +56,7 @@ class TestLocalTaskResults(unittest.TestCase):
         )
         adapter = SimpleNamespace(check=lambda: None, release=lambda: None)
         coastal = SimpleNamespace(reticle_ready=True)
-        fvision = SimpleNamespace(tool_tab_ready=False, is_tool_visible=lambda _f: True)
+        fvision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False, is_tool_visible=lambda _f: True)
         detector = SimpleNamespace(detect=lambda _f: None)
         food_v = SimpleNamespace(ready=False)
         fish1 = cv_mod.FishShadow(
@@ -87,14 +85,26 @@ class TestLocalTaskResults(unittest.TestCase):
         ])
         fish_calls = iter([[fish1], [fish2], []])
         stats: Counter[str] = Counter()
+        stats_tracker = SimpleNamespace(
+            new_catches=0,
+            try_detect_account=lambda *_a, **_kw: "default",
+            note_catch_rarity=lambda *_a, **_kw: None,
+            note_catch_radiant=lambda *_a, **_kw: None,
+            note_last_catch=lambda *_a, **_kw: None,
+            sync=lambda *_a, **_kw: None,
+            flush=lambda *_a, **_kw: False,
+        )
+        network_guard = SimpleNamespace(
+            check_and_recover=lambda *_a, **_kw: bf_mod.NetworkOk(frame=frame),
+        )
         with (
             patch.object(bf_mod, "detect_bazaar_canal_fish", side_effect=lambda *a, **kw: next(fish_calls, [])),
             patch.object(bf_mod, "aim_and_cast_reticle", side_effect=lambda *a, **kw: next(aim_seq)),
-            patch.object(action, "_finish_cast_and_reel", return_value=("caught", 0)),
-            patch.object(action, "_pitch_to_top_down", return_value=None),
-            patch.object(action, "_ensure_stamina", return_value=(True, 0, frame)),
+            patch.object(action, "_finish_cast_and_reel", return_value=bf_mod.CastCaught()),
+            patch.object(bf_mod, "pitch_to_top_down", return_value=None),
+            patch.object(bf_mod, "ensure_stamina", return_value=fs_mod.StaminaReady(frame=frame)),
         ):
-            status, c_add, cast_add, eat_add = action._fish_current_spot(
+            spot_res = action._fish_current_spot(
                 rt,
                 adapter,
                 coastal,
@@ -113,8 +123,10 @@ class TestLocalTaskResults(unittest.TestCase):
                 avoid_competition=False,
                 harvest_counts=Counter(),
                 stats=stats,
+                stats_tracker=stats_tracker,
+                network_guard=network_guard,
             )
-        self.assertEqual((status, c_add, cast_add, eat_add), ("done", 1, 1, 0))
+        self.assertEqual(spot_res, bf_mod.SpotDone(1, 1, 0))
         self.assertEqual(stats["aim_cancels"], 1)
         self.assertEqual(stats["cancel:no_reticle"], 1)
         self.assertEqual(stats["gold_catches"], 1)
@@ -122,8 +134,8 @@ class TestLocalTaskResults(unittest.TestCase):
     def test_navigation_errors_after_stop_count_as_stopped(self) -> None:
         from types import SimpleNamespace
 
-        from navigation.models import GameWindowClosed, NavigationError
-        import registration as reg_mod
+        from maapetit.agent.navigation.models import GameWindowClosed, NavigationError
+        import maapetit.agent.registration as reg_mod
 
         def outcome_of(error: Exception, *, stopping: bool) -> bool:
             token = reg_mod._LOCAL_REGISTRATION.set(True)
@@ -137,10 +149,10 @@ class TestLocalTaskResults(unittest.TestCase):
                 reg_mod._ACTION_TYPES.pop("test.stop_outcome", None)
 
             tasker = SimpleNamespace(stopping=stopping, controller=None)
-            context = SimpleNamespace(tasker=tasker, run_task=lambda *_a: None)
+            context = SimpleNamespace(tasker=tasker, run_task=lambda *_a: None, get_node_data=lambda _: None)
             with (
                 patch.object(reg_mod.traceback, "print_exc") as print_exc,
-                patch("task_control.FailureEvidence.save") as save,
+                patch("maapetit.agent.task_control.FailureEvidence.save") as save,
             ):
                 self.assertFalse(Probe().run(context, SimpleNamespace(node_name="test")))
             self.assertEqual(print_exc.called, save.called)

@@ -510,8 +510,7 @@ export async function autoLoadInterface(): Promise<LoadResult> {
     };
 
     // 1. 先通过 Vite proxy（相对路径）尝试（短超时，proxy 正常时应很快）
-    const apiResult = await tryFetchInterface('/api/interface', 3000);
-
+    const apiResult = await tryFetchInterface('/api/interface', 5000);
     if (apiResult) {
       log.info('从后端 HTTP API 加载 interface.json');
       // 以后端返回的 OS 为准过滤（远程浏览器 OS 可能与后端不同）

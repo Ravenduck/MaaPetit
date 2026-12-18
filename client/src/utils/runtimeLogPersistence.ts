@@ -2,6 +2,7 @@ import type { LogEntry } from '@/stores/types';
 import { DEFAULT_MAX_LOGS_PER_INSTANCE } from '@/types/config';
 import { purifyHtml } from './htmlPurify';
 
+export const STARTUP_FREE_NOTICE_LOG_ID = 'maapetit-startup-free-notice';
 const RUNTIME_LOG_STORAGE_KEY = 'mxu.runtime-logs.v1';
 const STORAGE_VERSION = 1;
 const STORAGE_WRITE_DEBOUNCE_MS = 250;
@@ -155,7 +156,15 @@ function sanitizeLogEntries(
     const timestamp = rawTimestamp instanceof Date ? rawTimestamp : new Date(rawTimestamp);
     if (Number.isNaN(timestamp.getTime())) continue;
 
-    deduped.set(id, { id, timestamp, type, message, html: typeof html === 'string' ? html : undefined });
+    const row: LogEntry = { id, timestamp, type, message, html: typeof html === 'string' ? html : undefined };
+    // 展开历史日志时，后端或磁盘的同 ID 副本不能抹掉当前会话的任务关联。
+    if (!fromStorage) {
+      const event = (entry as LogEntry).taskEvent ?? deduped.get(id)?.taskEvent;
+      if (event) row.taskEvent = event;
+      const origin = (entry as LogEntry).feedbackOrigin ?? deduped.get(id)?.feedbackOrigin;
+      if (origin) row.feedbackOrigin = origin;
+    }
+    deduped.set(id, row);
   }
 
   const retained = [...deduped.values()]
@@ -184,6 +193,14 @@ function sanitizeRuntimeLogs(
   );
 }
 
+function removeStoredRuntimeLogs(): void {
+  try {
+    window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
+  } catch {
+    // Best-effort cleanup; ignore storage removal failures for consistency.
+  }
+}
+
 export function loadPersistedRuntimeLogs(maxLogsPerInstance: number): Record<string, LogEntry[]> {
   if (!canUseLocalStorage()) return {};
 
@@ -198,19 +215,25 @@ export function loadPersistedRuntimeLogs(maxLogsPerInstance: number): Record<str
       typeof parsed.logs !== 'object' ||
       Array.isArray(parsed.logs)
     ) {
-      clearPersistedRuntimeLogs();
+      if (pendingPersistedLogsSnapshot === null) {
+        removeStoredRuntimeLogs();
+      }
       return {};
     }
 
     const sanitized = sanitizeRuntimeLogs(parsed.logs, maxLogsPerInstance, true);
     if (Object.keys(sanitized).length === 0) {
-      clearPersistedRuntimeLogs();
+      if (pendingPersistedLogsSnapshot === null) {
+        removeStoredRuntimeLogs();
+      }
       return {};
     }
 
     return sanitized;
   } catch {
-    clearPersistedRuntimeLogs();
+    if (pendingPersistedLogsSnapshot === null) {
+      removeStoredRuntimeLogs();
+    }
     return {};
   }
 }
@@ -241,30 +264,23 @@ export function clearPersistedRuntimeLogs(
   if (!instanceId) {
     clearPendingPersistedLogsWrite();
     pendingPersistedLogsSnapshot = null;
-    try {
-      window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
-    } catch {
-      // Best-effort cleanup; ignore storage removal failures for consistency.
-      return;
-    }
+    removeStoredRuntimeLogs();
     return;
   }
 
-  const existing = loadPersistedRuntimeLogs(maxLogsPerInstance);
+  const effectiveLimit = pendingPersistedLogsSnapshot?.maxLogsPerInstance ?? maxLogsPerInstance;
+  const existing = pendingPersistedLogsSnapshot
+    ? sanitizeRuntimeLogs(pendingPersistedLogsSnapshot.logs, effectiveLimit)
+    : loadPersistedRuntimeLogs(maxLogsPerInstance);
   if (!(instanceId in existing)) return;
 
   const { [instanceId]: _, ...rest } = existing;
   if (Object.keys(rest).length === 0) {
-    try {
-      window.localStorage.removeItem(RUNTIME_LOG_STORAGE_KEY);
-    } catch {
-      // Best-effort cleanup; ignore storage removal failures for consistency.
-      return;
-    }
+    clearPersistedRuntimeLogs();
     return;
   }
 
-  persistRuntimeLogs(rest, maxLogsPerInstance);
+  persistRuntimeLogs(rest, effectiveLimit);
 }
 
 export function mergeRuntimeLogs(

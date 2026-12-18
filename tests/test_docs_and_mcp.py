@@ -4,17 +4,14 @@ import html
 import json
 from pathlib import Path
 import re
-import sys
 import tempfile
 import unittest
 from unittest import mock
 from urllib.parse import unquote
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "ai") not in sys.path:
-    sys.path.insert(0, str(ROOT / "ai"))
+from maapetit import mcp as mcp_server
 
-import mcp_server  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 LOCALES = ("zh-cn", "en-us")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -445,6 +442,273 @@ class McpReadManualTests(unittest.TestCase):
                 self.assertIn("沿深水线巡航", sec["content"])
                 with self.assertRaises(mcp_server.ToolError):
                     mcp_server.read_manual({"section": "re"})
+
+    def test_app_root_prefers_env_override(self):
+        import os
+        from maapetit.paths import app_root
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp).resolve()
+            with mock.patch.dict(os.environ, {"MAAPETIT_ROOT": str(target)}, clear=False):
+                self.assertEqual(app_root(), target)
+            with mock.patch.dict(os.environ, {"MAAPETIT_ROOT": "", "MAAPETIT_DEV_HOME": str(target)}, clear=False):
+                self.assertEqual(app_root(), target)
+
+    def test_legacy_mcp_shim_warns_on_stderr_without_polluting_stdout(self):
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "ai" / "mcp_server.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("deprecated", result.stderr.lower())
+        self.assertIn("python -m maapetit.mcp", result.stderr)
+        self.assertNotIn("deprecated", result.stdout.lower())
+
+
+
+class McpRequestTests(unittest.TestCase):
+    def test_invalid_requests_do_not_interrupt_the_stdio_session(self):
+        import subprocess
+        import sys
+
+        messages = [
+            None, 123, ["id"], {"method": "notifications/initialized"},
+            {"id": 1, "method": "tools/call", "params": "bad"},
+            {"id": 2, "method": "tools/call", "params": {"name": ["list_tasks"]}},
+            {"id": 3, "method": "tools/call", "params": {"name": "list_tasks", "arguments": []}},
+            {"id": 4, "method": "tools/call", "params": {
+                "name": "get_task_options", "arguments": {"task": ["claim_mail"]},
+            }},
+            {"id": 5, "method": "unknown"},
+            {"id": 6, "method": "tools/call", "params": {"name": "list_tasks"}},
+            {"id": "last", "method": "ping"},
+        ]
+        lines = [
+            json.dumps({"jsonrpc": "2.0", **message} if isinstance(message, dict) else message)
+            for message in messages
+        ]
+        result = subprocess.run(
+            [sys.executable, "-m", "maapetit.mcp"], cwd=ROOT,
+            input="\n".join(lines) + "\n", capture_output=True, encoding="utf-8", timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        replies = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual([reply["id"] for reply in replies], [1, 2, 3, 4, 5, 6, "last"])
+        self.assertEqual(replies[0]["error"]["code"], -32602)
+        for reply in replies[1:4]:
+            self.assertTrue(reply["result"]["isError"], reply)
+        self.assertEqual(replies[4]["error"]["code"], -32601)
+        self.assertFalse(replies[5]["result"]["isError"])
+        self.assertEqual(replies[6]["result"], {})
+
+    def test_optional_null_arguments_keep_their_defaults(self):
+        for name, arguments in (
+            ("read_manual", {"section": None}),
+            ("get_task_options", {"task": "claim_mail", "page": None}),
+        ):
+            with self.subTest(name=name):
+                result = mcp_server.handle({
+                    "method": "tools/call", "params": {"name": name, "arguments": arguments},
+                })
+                self.assertFalse(result["isError"], result)
+
+    def test_invalid_task_name_is_rejected_before_a_write_tool_runs(self):
+        with mock.patch.object(mcp_server, "ALLOW_WRITE", True), \
+             mock.patch.object(mcp_server, "writable_config") as writable:
+            result = mcp_server.handle({
+                "method": "tools/call",
+                "params": {"name": "add_task", "arguments": {"page": "默认", "task": {}}},
+            })
+        writable.assert_not_called()
+        self.assertTrue(result["isError"])
+        self.assertIn("task", result["content"][0]["text"])
+
+
+class McpProcessAndDeveloperGuardTests(unittest.TestCase):
+    def test_linux_running_detects_maapetit_and_mxu_in_proc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            # Unrelated process
+            (proc / "1001").mkdir()
+            (proc / "1001" / "comm").write_text("python3\n", encoding="utf-8")
+            (proc / "1001" / "cmdline").write_bytes(b"/usr/bin/python3\x00-m\x00maapetit.mcp\x00")
+            self.assertFalse(mcp_server._linux_running(proc))
+
+            # Release binary MaaPetit
+            (proc / "1002").mkdir()
+            (proc / "1002" / "comm").write_text("MaaPetit\n", encoding="utf-8")
+            self.assertTrue(mcp_server._linux_running(proc))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            # Dev binary mxu via cmdline
+            (proc / "2002").mkdir()
+            (proc / "2002" / "comm").write_text("other\n", encoding="utf-8")
+            (proc / "2002" / "cmdline").write_bytes(b"/tmp/target/debug/mxu\x00--dev\x00")
+            self.assertTrue(mcp_server._linux_running(proc))
+
+        # Vanished PID (missing comm/cmdline) is treated as exited, not running
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            (proc / "3003").mkdir()
+            self.assertFalse(mcp_server._linux_running(proc))
+
+        # Unreadable PID (PermissionError on both comm and cmdline) fails closed and blocks writes
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            pid_dir = proc / "4004"
+            pid_dir.mkdir()
+            (pid_dir / "comm").write_text("other\n", encoding="utf-8")
+            (pid_dir / "cmdline").write_bytes(b"/usr/bin/other\x00")
+            orig_read_text = Path.read_text
+            orig_read_bytes = Path.read_bytes
+
+            def deny_pid_text(self_path, *args, **kwargs):
+                if self_path.parent == pid_dir:
+                    raise PermissionError("denied")
+                return orig_read_text(self_path, *args, **kwargs)
+
+            def deny_pid_bytes(self_path, *args, **kwargs):
+                if self_path.parent == pid_dir:
+                    raise PermissionError("denied")
+                return orig_read_bytes(self_path, *args, **kwargs)
+
+            with mock.patch.object(Path, "read_text", deny_pid_text), \
+                 mock.patch.object(Path, "read_bytes", deny_pid_bytes):
+                self.assertTrue(mcp_server._linux_running(proc))
+                with mock.patch.object(mcp_server.os, "name", "posix"), \
+                     mock.patch.object(mcp_server.sys, "platform", "linux"), \
+                     mock.patch.object(mcp_server, "ALLOW_WRITE", True), \
+                     mock.patch.object(mcp_server, "_linux_running", lambda _orig=mcp_server._linux_running: _orig(proc)):
+                    with self.assertRaises(mcp_server.ToolError):
+                        mcp_server.writable_config()
+
+        # Missing /proc fails closed
+        self.assertTrue(mcp_server._linux_running(Path("/nonexistent_proc_dir_xyz")))
+
+    def test_windows_running_handles_localized_tasklist_output_as_bytes(self):
+        no_match = "信息: 没有运行的任务匹配指定标准。\r\n".encode("gbk")
+        with (
+            mock.patch.object(mcp_server.os, "name", "nt"),
+            mock.patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", 0, create=True),
+            mock.patch.object(mcp_server.subprocess, "run") as run,
+        ):
+            run.return_value = mock.Mock(returncode=0, stdout=no_match)
+            self.assertFalse(mcp_server.running())
+            self.assertFalse(run.call_args.kwargs.get("text"))
+
+            run.return_value.stdout = b"MaaPetit.exe             1234 Console    1    80,000 K\r\n"
+            self.assertTrue(mcp_server.running())
+
+            run.return_value.stdout = b""
+            self.assertTrue(mcp_server.running())
+
+    def test_windows_running_fails_closed_on_nonzero_exit(self):
+        fake_res = mock.Mock(returncode=1, stdout=b"Access denied")
+        with mock.patch.object(mcp_server.os, "name", "nt"), \
+             mock.patch.object(mcp_server.subprocess, "run", return_value=fake_res), \
+             mock.patch.object(mcp_server.subprocess, "CREATE_NO_WINDOW", 0, create=True):
+            self.assertTrue(mcp_server.running())
+
+    def test_backup_refuses_lossy_rollback_and_keeps_sealed_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config = root / "mxu-MaaPetit.json"
+            original = {
+                "settings": {"theme": "dark", "mirrorChyan": {"githubPat": "unsafe"},
+                             "externalNotification": {"configs": [{"body": "enc:v1:unsafe",
+                                                                   "url": "enc:v2:sealed"}]},
+                             "proxy": {"url": "http://user:unsafe@proxy"}},
+                "instances": [{"encryptedValues": {"pass": "unsafe"}, "args": "unsafe"}],
+            }
+            config.write_text(json.dumps(original), encoding="utf-8")
+            with mock.patch.multiple(mcp_server, ROOT=root, CONFIG=config, BACKUPS=root / "ai-backups"):
+                with self.assertRaisesRegex(mcp_server.ToolError, "桌面端"):
+                    mcp_server.save_config(original)
+                self.assertEqual(mcp_server.read_json(config), original)
+                self.assertFalse(list((root / "ai-backups").glob("*.json")))
+                original = {"settings": {"theme": "dark"}, "instances": [{"args": "enc:v2:sealed"}]}
+                config.write_text(json.dumps(original), encoding="utf-8")
+                backup = root / mcp_server.save_config(original)
+            saved = backup.read_text(encoding="utf-8")
+            self.assertNotIn("unsafe", saved)
+            self.assertIn("enc:v2:sealed", saved)
+            self.assertIn("dark", saved)
+            self.assertEqual(mcp_server.read_json(config), original)
+
+    def test_retired_webhooks_are_removed_from_live_and_backup_configs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "mxu-MaaPetit.json"
+            config = {"settings": {
+                "runResultWebhook": "old",
+                "externalNotification": {
+                    "delivery": {"enable": True},
+                    "configs": [{"type": "legacyWebhook", "url": "enc:v2:old"}],
+                },
+            }}
+            path.write_text(json.dumps(config), encoding="utf-8")
+            with mock.patch.multiple(mcp_server, ROOT=root, CONFIG=path, BACKUPS=root / "ai-backups"):
+                backup = root / mcp_server.save_config(config)
+            for source in (path, backup):
+                self.assertEqual(mcp_server.read_json(source)["settings"], {
+                    "externalNotification": {"delivery": {"enable": False}, "configs": []},
+                })
+
+    def test_visible_blocks_developer_only_and_route_test_tasks(self):
+        self.assertFalse(mcp_server.visible({"name": "x", "group": ["daily"], "developer_only": True}))
+        self.assertFalse(mcp_server.visible({"name": "y", "group": ["routine"], "entry": "MaaPetit_RouteTest"}))
+        self.assertTrue(mcp_server.visible({"name": "z", "group": ["routine"]}))
+
+        listed_names = {t["name"] for t in mcp_server.list_tasks({})}
+        for dev_task in ("daily_routine", "crop_market_check", "galactic_bazaar_daily", "coastal_patrol_test"):
+            self.assertNotIn(dev_task, listed_names)
+
+    def test_write_tools_block_developer_tasks_and_setup_status_filters_them(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "mxu-MaaPetit.json"
+            cfg_data = {
+                "settings": {"setupVersion": "0.2.5"},
+                "instances": [{
+                    "id": "default",
+                    "name": "默认配置",
+                    "tasks": [
+                        {"id": "1", "taskName": "claim_mail", "enabled": True, "optionValues": {}},
+                        {"id": "2", "taskName": "daily_routine", "enabled": False, "optionValues": {}},
+                    ],
+                }],
+            }
+            cfg_path.write_text(json.dumps(cfg_data, ensure_ascii=False), encoding="utf-8")
+
+            running_mock = mock.Mock(return_value=False)
+            with mock.patch.object(mcp_server, "CONFIG", cfg_path), \
+                 mock.patch.object(mcp_server, "BACKUPS", Path(tmp) / "backups"), \
+                 mock.patch.object(mcp_server, "ALLOW_WRITE", True), \
+                 mock.patch.object(mcp_server, "running", running_mock):
+                status = mcp_server.get_setup_status({})
+                self.assertEqual(running_mock.call_count, 1)
+                self.assertTrue(status["can_write"])
+                page_tasks = [t["task"] for t in status["pages"][0]["tasks"]]
+                self.assertIn("claim_mail", page_tasks)
+                self.assertNotIn("daily_routine", page_tasks)
+
+                original_bytes = cfg_path.read_bytes()
+                with mock.patch.object(mcp_server, "save_config") as save_mock:
+                    with self.assertRaises(mcp_server.ToolError):
+                        mcp_server.set_task_enabled({"page": "默认配置", "task": "daily_routine", "enabled": True})
+                    with self.assertRaises(mcp_server.ToolError):
+                        mcp_server.set_task_option({
+                            "page": "默认配置",
+                            "task": "daily_routine",
+                            "option": "Daily_CropMarketMinRatio",
+                            "value": "150",
+                        })
+                    save_mock.assert_not_called()
+                self.assertEqual(cfg_path.read_bytes(), original_bytes)
 
 
 if __name__ == "__main__":

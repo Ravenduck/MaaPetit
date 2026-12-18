@@ -4,7 +4,7 @@ import { AlertTriangle, RefreshCw, Settings, X } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
 import { applyUpdateAndRestart, checkForUpdateNow, startUpdateDownload } from '@/services/silentUpdater';
-import { cancelDownload } from '@/services/updateService';
+import { platformHasInstallableUpdate } from '@/services/updateService';
 import { DownloadProgressBar, InstallErrorAlert, useOpenUpdateSettings } from './UpdateInfoCard';
 import { ModalPortal } from './ui/Modal';
 
@@ -17,7 +17,10 @@ export function UpdatePanel({
 }) {
   const { t } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState({ top: 40, right: 8 });
+  const [position, setPosition] = useState<{ top?: number; bottom?: number; right: number }>({
+    top: 40,
+    right: 8,
+  });
   const {
     updateInfo,
     downloadStatus,
@@ -27,6 +30,7 @@ export function UpdatePanel({
     installError,
     installFallbackDir,
     updateCheckLoading,
+    backendOS,
   } = useAppStore(
     useShallow((state) => ({
       updateInfo: state.updateInfo,
@@ -37,15 +41,25 @@ export function UpdatePanel({
       installError: state.installError,
       installFallbackDir: state.installFallbackDir,
       updateCheckLoading: state.updateCheckLoading,
+      backendOS: state.backendOS,
     })),
   );
   const openUpdateSettings = useOpenUpdateSettings();
 
   useEffect(() => {
-    const rect = anchorRef.current?.getBoundingClientRect();
-    if (rect) {
-      setPosition({ top: rect.bottom + 6, right: Math.max(8, window.innerWidth - rect.right) });
-    }
+    const updatePosition = () => {
+      const rect = anchorRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+      // When anchored to the bottom StatusBar (Chapter 8 B2), open upward above the bar
+      if (rect.top > window.innerHeight / 2) {
+        setPosition({ bottom: Math.max(8, Math.round(window.innerHeight - rect.top + 8)), right });
+      } else {
+        setPosition({ top: Math.round(rect.bottom + 6), right });
+      }
+    };
+    updatePosition();
+    window.addEventListener('resize', updatePosition);
 
     const outside = (event: MouseEvent) => {
       if (!panel.current?.contains(event.target as Node) && !anchorRef.current?.contains(event.target as Node)) {
@@ -62,6 +76,7 @@ export function UpdatePanel({
     document.addEventListener('mousedown', outside);
     document.addEventListener('keydown', escape);
     return () => {
+      window.removeEventListener('resize', updatePosition);
       document.removeEventListener('mousedown', outside);
       document.removeEventListener('keydown', escape);
     };
@@ -69,22 +84,27 @@ export function UpdatePanel({
 
   const errorCode = updateInfo?.errorCode;
   const knownErrorCodes = [1001, 7001, 7002, 7003, 7004, 7005, 8001, 8002, 8003, 8004, 1];
-  const attentionReason = errorCode
-    ? errorCode < 0
-      ? t('mirrorChyan.errors.negative')
-      : knownErrorCodes.includes(errorCode)
-        ? t(`mirrorChyan.errors.${errorCode}`)
-        : t('mirrorChyan.errors.unknown', {
-          code: errorCode,
-          message: updateInfo?.errorMessage || '',
-        })
-    : updateInfo?.githubError?.code === 'rate_limited'
-      ? t('mirrorChyan.githubRateLimited')
-      : updateInfo?.githubError?.code === 'unauthorized'
-        ? t('mirrorChyan.githubTokenInvalid')
-        : updateInfo?.hasUpdate && !updateInfo.downloadUrl
-          ? t('mirrorChyan.noDownloadUrl')
-          : '';
+  // Linux 无可用安装包时，8001-8004（当前系统/架构没有资源）是平台常态，不是待处理的错误。
+  const platformCanInstall = platformHasInstallableUpdate(backendOS || undefined);
+  const platformNoPackage = !platformCanInstall && Boolean(errorCode && errorCode >= 8001 && errorCode <= 8004);
+  const attentionReason = platformNoPackage
+    ? ''
+    : errorCode
+      ? errorCode < 0
+        ? t('mirrorChyan.errors.negative')
+        : knownErrorCodes.includes(errorCode)
+          ? t(`mirrorChyan.errors.${errorCode}`)
+          : t('mirrorChyan.errors.unknown', {
+            code: errorCode,
+            message: updateInfo?.errorMessage || '',
+          })
+      : updateInfo?.githubError?.code === 'rate_limited'
+        ? t('mirrorChyan.githubRateLimited')
+        : updateInfo?.githubError?.code === 'unauthorized'
+          ? t('mirrorChyan.githubTokenInvalid')
+          : updateInfo?.hasUpdate && !updateInfo.downloadUrl && platformCanInstall
+            ? t('mirrorChyan.noDownloadUrl')
+            : '';
   const attention = Boolean(attentionReason);
   const hasInstallError = installStatus === 'failed' && Boolean(installError);
 
@@ -103,7 +123,7 @@ export function UpdatePanel({
         ref={panel}
         role="dialog"
         aria-label={t('mirrorChyan.title')}
-        className="mxu-overlay-surface fixed z-50 w-80 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-bg-secondary text-text-primary shadow-xl overflow-hidden"
+        className="mxu-overlay-surface fixed z-[145] w-80 max-w-[calc(100vw-16px)] rounded-xl border border-border bg-bg-secondary text-text-primary shadow-xl overflow-hidden"
         style={position}
       >
         <header className="px-4 py-3 flex items-center justify-between border-b border-border">
@@ -187,18 +207,6 @@ export function UpdatePanel({
                 onClose();
               }}
             />
-          )}
-
-          {downloadStatus === 'downloading' && (
-            <button
-              type="button"
-              onClick={() => {
-                void cancelDownload().then(() => useAppStore.getState().resetDownloadState());
-              }}
-              className="text-xs text-text-secondary hover:underline"
-            >
-              {t('common.cancel')}
-            </button>
           )}
 
           {!attention && (

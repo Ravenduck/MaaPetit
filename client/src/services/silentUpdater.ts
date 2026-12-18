@@ -1,11 +1,18 @@
+import { invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
 import { useAppStore } from '@/stores/appStore';
 import type { DownloadStatus, InstallStatus, UpdateInfo } from '@/stores/types';
 import { normalizeAutoUpdateInterval } from '@/types/config';
 import { isTauri } from '@/utils/paths';
-import { explorationOwnsWindow } from './explorationService';
-import { fishingBusy } from './fishingService';
+import { loggers } from '@/utils/logger';
+import {
+  dailyWindowReserved,
+  explorationEnabled,
+  explorationOwnsWindow,
+  resumeExplorationAfterUpdate,
+  suspendExplorationForUpdate,
+} from './explorationService';
 import { proxySettingsForUpdateDownload } from './proxyService';
 import {
   checkAndPrepareDownload,
@@ -17,6 +24,7 @@ import {
   isActionableGitHubError,
   isDebugVersion,
   isExecutableInstaller,
+  platformHasInstallableUpdate,
   restartApp,
   savePendingUpdateInfo,
   saveUpdateCompleteInfo,
@@ -25,8 +33,65 @@ import {
 let applying = false;
 let lastBackgroundCheck = Number.NEGATIVE_INFINITY;
 let downloadId = 0;
+let autoTaskLaunchPending = false;
+
+export const MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES = 30;
+
+export interface UpdateBlockers {
+  /** A queued run is about to start; starting now would race the restart. */
+  autoTaskLaunchPending: boolean;
+  /** User task queue, daily run or a manual instance is working. */
+  runningTasks: boolean;
+  dailyWindow: boolean;
+  /** Resident assist helpers are driving the game window. */
+  assist: boolean;
+}
+
+export function updateBlockers(): UpdateBlockers {
+  const state = useAppStore.getState();
+  return {
+    autoTaskLaunchPending,
+    runningTasks: state.instances.some(instance => instance.isRunning),
+    dailyWindow: dailyWindowReserved(),
+    assist: explorationOwnsWindow(),
+  };
+}
+
+/**
+ * The resident assist never finishes on its own, so waiting for it to go idle waits
+ * forever. It is the one busy source we may pre-empt: the updater restarts the app
+ * anyway, and the persist preference re-arms the assist after the restart.
+ */
+export function assistIsOnlyBlocker(blockers: UpdateBlockers): boolean {
+  return blockers.assist
+    && !blockers.autoTaskLaunchPending
+    && !blockers.runningTasks
+    && !blockers.dailyWindow;
+}
+
+export function isAppBusyForUpdate(): boolean {
+  const blockers = updateBlockers();
+  return blockers.autoTaskLaunchPending
+    || blockers.runningTasks
+    || blockers.dailyWindow
+    || blockers.assist;
+}
+
+export function setAutoTaskLaunchPending(pending: boolean): void {
+  autoTaskLaunchPending = pending;
+  if (!pending) {
+    void tryAutoInstallUpdate();
+  }
+}
 
 export function hasActionableUpdateAttention(updateInfo?: UpdateInfo | null): boolean {
+  // Linux 没有可安装的更新包（GitHub 无 linux 资产、Mirror酱对 os=linux 返回 8001），
+  // “检查不到下载链接 / 该平台无资源”在这个平台是**常态**而不是需要用户处理的异常。
+  // 否则每次自动检查都会在状态栏亮一个黄标，把用户引向一个并不存在的修复动作。
+  // 其余（GitHub 限流、Token 无效）仍然可操作，照常提示。
+  if (!platformHasInstallableUpdate()) {
+    return Boolean(isActionableGitHubError(updateInfo?.githubError));
+  }
   return Boolean(
     updateInfo?.errorCode
     || isActionableGitHubError(updateInfo?.githubError)
@@ -56,6 +121,7 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
   const state = useAppStore.getState();
   if (
     !isTauri()
+    || !platformHasInstallableUpdate()
     || !info?.downloadUrl
     || state.downloadStatus === 'downloading'
     || state.downloadStatus === 'completed'
@@ -92,6 +158,7 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
       downloadSavePath: result.actualSavePath, fileSize: info.fileSize, updateType: info.updateType,
       downloadSource: info.downloadSource, fullPackage: info.fullPackage, timestamp: Date.now() });
     state.setDownloadStatus('completed');
+    void tryAutoInstallUpdate();
   } catch (error) {
     if (id !== downloadId || useAppStore.getState().downloadStatus !== 'downloading') {
       return;
@@ -108,7 +175,6 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
     || import.meta.env.DEV
     || isDebugVersion(project?.version)
     || !project?.version
-    || (!force && state.mirrorChyanSettings.autoUpdate === false)
     || !(project.github || project.mirrorchyan_rid)
     || state.updateCheckLoading
     || ['downloading', 'completed'].includes(state.downloadStatus)
@@ -119,13 +185,14 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
   if (!force && Date.now() - lastBackgroundCheck < 60_000) {
     return;
   }
+  const channel = state.mirrorChyanSettings.channel;
   lastBackgroundCheck = Date.now();
   state.setUpdateCheckLoading(true);
   try {
     const result = await checkAndPrepareDownload({
       resourceId: project.mirrorchyan_rid || '',
       currentVersion: project.version,
-      channel: state.mirrorChyanSettings.channel,
+      channel,
       userAgent: 'MaaPetit',
       githubUrl: project.github,
       proxyUrl: state.proxySettings?.url,
@@ -134,14 +201,18 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
     const current = useAppStore.getState();
     if (
       !result
-      || (!force && current.mirrorChyanSettings.autoUpdate === false)
+      || current.mirrorChyanSettings.channel !== channel
       || ['downloading', 'completed'].includes(current.downloadStatus)
       || applying
     ) {
       return;
     }
     current.setUpdateInfo(result);
-    if ((force || current.mirrorChyanSettings.autoUpdate !== false) && result.hasUpdate && result.downloadUrl) {
+    if (!platformHasInstallableUpdate()) {
+      // Linux / macOS：仅检查并展示上游版本信息，不自动触发后台下载或弹窗安装
+      // （见 updateService.platformHasInstallableUpdate）。
+      loggers.app.info('当前平台仅检查版本不自动安装，已记录上游版本信息');
+    } else if (result.hasUpdate && result.downloadUrl) {
       await startUpdateDownload(result);
     }
   } catch { /* background failures are visible in settings, never as an unsolicited popup */ }
@@ -150,34 +221,89 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
   }
 }
 
-/** User-triggered retry intentionally bypasses the background reconnect cooldown. */
+/** User-triggered retry or channel switch intentionally bypasses the background cooldown. */
 export function checkForUpdateNow(): Promise<void> {
   return checkForSilentUpdate(true);
 }
 
-export async function applyUpdateAndRestart(): Promise<void> {
+/** Automatically installs and restarts once a downloaded package is ready and no task is active. */
+export function tryAutoInstallUpdate(): Promise<boolean> {
+  return applyUpdateAndRestart({ automatic: true });
+}
+
+export async function applyUpdateAndRestart(
+  options: { automatic?: boolean } = {},
+): Promise<boolean> {
+  const automatic = Boolean(options.automatic);
   const state = useAppStore.getState();
+  const allowedInstallStates: InstallStatus[] = automatic ? ['idle'] : ['idle', 'failed'];
   if (
     applying
     || !isTauri()
     || state.downloadStatus !== 'completed'
-    || !['idle', 'failed'].includes(state.installStatus)
+    || !allowedInstallStates.includes(state.installStatus)
     || !state.updateInfo
     || !state.downloadSavePath
     || !state.basePath
   ) {
-    return;
+    return false;
   }
-  if (state.instances.some(instance => instance.isRunning) || explorationOwnsWindow() || fishingBusy()) {
-    toast.warning(i18n.t('silentUpdate.busy'));
-    return;
-  }
+  let suspendedAssist = false;
+  let reserved = false;
+  // Claim the install slot before ANY await: suspending the assist notifies the store,
+  // and its subscriber calls tryAutoInstallUpdate() synchronously — a second call must
+  // see `applying` already set instead of hijacking the lock mid-install.
   applying = true;
-  state.setInstallError(null);
-  state.setInstallStatus('installing');
-  state.setShowUpdateDialog(false);
-  state.setInstallFallbackDir(null);
   try {
+    const blockers = updateBlockers();
+    if (
+      blockers.autoTaskLaunchPending
+      || blockers.runningTasks
+      || blockers.dailyWindow
+    ) {
+      // Real work keeps the wait-until-idle behaviour; only the assist may be pre-empted.
+      if (!automatic) {
+        toast.warning(i18n.t('silentUpdate.busy'));
+      }
+      return false;
+    }
+    // The resident assist never goes idle on its own and is the one busy source we may
+    // pre-empt. The switch alone is enough: `starting`/`waiting` states do not own the
+    // window yet, but the 1s monitor could start a task while begin_update_install runs.
+    if (blockers.assist || explorationEnabled()) {
+      try {
+        suspendedAssist = await suspendExplorationForUpdate();
+      } catch (error) {
+        loggers.app.warn('更新前暂停常驻辅助失败:', error);
+        return false;
+      }
+      if (isAppBusyForUpdate()) {
+        if (suspendedAssist) resumeExplorationAfterUpdate();
+        if (!automatic) {
+          toast.warning(i18n.t('silentUpdate.busy'));
+        }
+        return false;
+      }
+    }
+    // Only a suspended task can take a beat to report stopped; otherwise retry adds nothing.
+    const attempts = suspendedAssist ? 3 : 1;
+    for (let attempt = 0; attempt < attempts && !reserved; attempt += 1) {
+      reserved = await invoke<boolean>('begin_update_install');
+      if (!reserved && attempt < attempts - 1) {
+        await new Promise(resolve => setTimeout(resolve, 400));
+      }
+    }
+    if (!reserved) {
+      if (suspendedAssist) resumeExplorationAfterUpdate();
+      if (!automatic) {
+        toast.warning(i18n.t('silentUpdate.busy'));
+      }
+      return false;
+    }
+    state.setInstallError(null);
+    state.setInstallStatus('installing');
+    state.setShowUpdateDialog(false);
+    state.setInstallFallbackDir(null);
     const info = state.updateInfo;
     const success = await installUpdate({
       zipPath: state.downloadSavePath,
@@ -203,22 +329,29 @@ export async function applyUpdateAndRestart(): Promise<void> {
       toast.info(i18n.t('mirrorChyan.installerOpened'));
       state.resetDownloadState();
       state.setInstallStatus('idle');
+      // An external installer takes over without restarting us, so the assist comes back.
+      if (suspendedAssist) resumeExplorationAfterUpdate();
     } else {
-      await restartApp();
+      await restartApp({ afterUpdate: true });
     }
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     state.setInstallError(message);
     state.setInstallStatus('failed');
     toast.error(message);
     state.setInstallFallbackDir(error instanceof FallbackUpdateError ? error.fallbackDir : null);
+    // The install did not reach the restart, so hand the window back to the assist.
+    if (suspendedAssist) resumeExplorationAfterUpdate();
+    return false;
   } finally {
+    if (reserved) await invoke('end_update_install').catch(() => {});
     applying = false;
   }
 }
 
 /** Focus/visibility respect the configured period; reconnect may retry after one minute. */
-export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: number,
+export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: number = MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
   target: Window = window, visibility: Document = document, clock = () => Date.now()): () => void {
   let last = Number.NEGATIVE_INFINITY, pending = false, disposed = false;
   const intervalMs = normalizeAutoUpdateInterval(minutes) * 60_000;

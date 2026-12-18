@@ -913,6 +913,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-deque"
+version = "0.8.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5181e0de7b61eb03a81e347d6dd8797bae9da5146707b51077e2d71a54ec0ceb"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-epoch"
+version = "0.9.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d6914041f254d6e9176c01941b21115dcfb7089e55135a35411081bd106ef3f"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1189,6 +1208,12 @@ name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
+
+[[package]]
+name = "either"
+version = "1.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "embed-resource"
@@ -2575,6 +2600,278 @@ dependencies = [
 ]
 
 [[package]]
+name = "maapetit-account"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "chrono",
+ "log",
+ "maapetit-storage",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "maapetit-aggregator"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "axum",
+ "chrono",
+ "flate2",
+ "futures-util",
+ "log",
+ "regex",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "maapetit-app"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "axum",
+ "chrono",
+ "log",
+ "maapetit-account",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-storage",
+ "serde",
+ "serde_json",
+ "sys-locale",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "maapetit-assets"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "image",
+ "sha2",
+]
+
+[[package]]
+name = "maapetit-config"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
+ "log",
+ "maapetit-credentials",
+ "maapetit-storage",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "maapetit-core"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "clap",
+ "flate2",
+ "image",
+ "libc",
+ "log",
+ "maapetit-config",
+ "maapetit-maa",
+ "maapetit-platform",
+ "maapetit-storage",
+ "os_info",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "tokio",
+ "windows 0.61.3",
+ "winsafe",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-credentials"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "security-framework 3.5.1",
+ "windows 0.61.3",
+ "zbus",
+]
+
+[[package]]
+name = "maapetit-daemon"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "chrono",
+ "clap",
+ "log",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-web",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "maapetit-hdr"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "serde",
+ "serde_json",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "maapetit-maa"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "libc",
+ "libloading 0.8.9",
+ "log",
+ "maa-framework",
+ "maapetit-config",
+ "maapetit-hdr",
+ "maapetit-platform",
+ "maapetit-storage",
+ "notify-rust",
+ "regex",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "shell-words",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "windows 0.61.3",
+ "winsafe",
+]
+
+[[package]]
+name = "maapetit-notification"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
+ "log",
+ "maapetit-config",
+ "maapetit-credentials",
+ "maapetit-storage",
+ "qrcode",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
+ "urlencoding",
+]
+
+[[package]]
+name = "maapetit-platform"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "log",
+ "winsafe",
+]
+
+[[package]]
+name = "maapetit-routes"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "maapetit-storage",
+ "serde_json",
+]
+
+[[package]]
+name = "maapetit-storage"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "maapetit-update"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "bytes",
+ "flate2",
+ "futures-util",
+ "log",
+ "maapetit-config",
+ "maapetit-platform",
+ "maapetit-storage",
+ "reqwest",
+ "semver",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "tokio",
+ "urlencoding",
+ "winsafe",
+ "zip",
+]
+
+[[package]]
+name = "maapetit-web"
+version = "2.7.1-maapetit.31"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "log",
+ "maapetit-account",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-assets",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-storage",
+ "maapetit-update",
+ "rand 0.8.5",
+ "reqwest",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http 0.5.2",
+ "windows 0.61.3",
+]
+
+[[package]]
 name = "mac"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2714,36 +3011,27 @@ dependencies = [
 
 [[package]]
 name = "mxu"
-version = "2.7.1-maapetit.21"
+version = "2.7.1-maapetit.31"
 dependencies = [
- "aes-gcm",
- "axum",
  "base64 0.22.1",
- "bytes",
- "chrono",
- "clap",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "image",
- "libc",
- "libloading 0.8.9",
  "log",
- "maa-framework",
- "notify-rust",
- "os_info",
+ "maapetit-account",
+ "maapetit-aggregator",
+ "maapetit-app",
+ "maapetit-assets",
+ "maapetit-config",
+ "maapetit-core",
+ "maapetit-maa",
+ "maapetit-notification",
+ "maapetit-platform",
+ "maapetit-routes",
+ "maapetit-storage",
+ "maapetit-update",
+ "maapetit-web",
  "qrcode",
- "regex",
  "reqwest",
- "rust-embed",
- "security-framework 3.5.1",
- "semver",
  "serde",
  "serde_json",
- "sha2",
- "shell-words",
- "snap",
- "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
@@ -2755,12 +3043,7 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-process",
  "tokio",
- "tower-http 0.5.2",
- "urlencoding",
- "windows",
  "winsafe",
- "zbus",
- "zip",
 ]
 
 [[package]]
@@ -2846,6 +3129,15 @@ dependencies = [
  "serde",
  "tauri-winrt-notification",
  "zbus",
+]
+
+[[package]]
+name = "ntapi"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3b335231dfd352ffb0f8017f3b6027a4917f7df785ea2143d8af2adc66980ae"
+dependencies = [
+ "winapi",
 ]
 
 [[package]]
@@ -3167,15 +3459,14 @@ dependencies = [
 
 [[package]]
 name = "openssl"
-version = "0.10.75"
+version = "0.10.82"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "08838db121398ad17ab8531ce9de97b244589089e290a384c900cb9ff7434328"
+checksum = "4de8111e94a56adca7ebfe6c365b6d42f99deb69b74b6becacd4204e2f193aa2"
 dependencies = [
  "bitflags 2.10.0",
  "cfg-if",
  "foreign-types 0.3.2",
  "libc",
- "once_cell",
  "openssl-macros",
  "openssl-sys",
 ]
@@ -3199,9 +3490,9 @@ checksum = "d05e27ee213611ffe7d6348b942e8f942b37114c00cc03cec254295a4a17852e"
 
 [[package]]
 name = "openssl-sys"
-version = "0.9.111"
+version = "0.9.118"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82cab2d520aa75e3c58898289429321eb788c3106963d0dc886ec7a5f4adc321"
+checksum = "19c413d6ec9ebaf5e1c829d355cb3e9f783778d700f135be0921d52fce3c60ae"
 dependencies = [
  "cc",
  "libc",
@@ -3683,9 +3974,6 @@ name = "qrcode"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
-dependencies = [
- "image",
-]
 
 [[package]]
 name = "quick-xml"
@@ -3896,6 +4184,26 @@ name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20675572f6f24e9e76ef639bc5552774ed45f1c30e2951e1e99c59888861c539"
+
+[[package]]
+name = "rayon"
+version = "1.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fb39b166781f92d482534ef4b4b1b2568f42613b53e5b6c160e24cfbfa30926d"
+dependencies = [
+ "either",
+ "rayon-core",
+]
+
+[[package]]
+name = "rayon-core"
+version = "1.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
+dependencies = [
+ "crossbeam-deque",
+ "crossbeam-utils",
+]
 
 [[package]]
 name = "redox_syscall"
@@ -4642,12 +4950,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03"
 
 [[package]]
-name = "snap"
-version = "1.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
-
-[[package]]
 name = "socket2"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4802,6 +5104,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "sys-locale"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8eab9a99a024a169fe8a903cf9d4a3b3601109bcc13bd9e3c6fff259138626c4"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "sysinfo"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c33cd241af0f2e9e3b5c32163b873b29956890b5342e6745b917ce9d490f4af"
+dependencies = [
+ "core-foundation-sys",
+ "libc",
+ "memchr",
+ "ntapi",
+ "rayon",
+ "windows 0.57.0",
+]
+
+[[package]]
 name = "system-configuration"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4869,7 +5194,7 @@ dependencies = [
  "tao-macros",
  "unicode-segmentation",
  "url",
- "windows",
+ "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-version",
  "x11-dl",
@@ -4958,7 +5283,7 @@ dependencies = [
  "webkit2gtk",
  "webview2-com",
  "window-vibrancy",
- "windows",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -4973,10 +5298,12 @@ dependencies = [
  "glob",
  "heck 0.5.0",
  "json-patch",
+ "quote",
  "schemars 0.8.22",
  "semver",
  "serde",
  "serde_json",
+ "tauri-codegen",
  "tauri-utils",
  "tauri-winres",
  "toml 0.9.11+spec-1.1.0",
@@ -5172,7 +5499,7 @@ dependencies = [
  "tauri-plugin",
  "thiserror 2.0.17",
  "url",
- "windows",
+ "windows 0.61.3",
  "zbus",
 ]
 
@@ -5208,7 +5535,7 @@ dependencies = [
  "url",
  "webkit2gtk",
  "webview2-com",
- "windows",
+ "windows 0.61.3",
 ]
 
 [[package]]
@@ -5234,7 +5561,7 @@ dependencies = [
  "url",
  "webkit2gtk",
  "webview2-com",
- "windows",
+ "windows 0.61.3",
  "wry",
 ]
 
@@ -5295,7 +5622,7 @@ checksum = "0b1e66e07de489fe43a46678dd0b8df65e0c973909df1b60ba33874e297ba9b9"
 dependencies = [
  "quick-xml 0.37.5",
  "thiserror 2.0.17",
- "windows",
+ "windows 0.61.3",
  "windows-version",
 ]
 
@@ -5431,6 +5758,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",
@@ -5488,6 +5816,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -6145,10 +6474,10 @@ checksum = "7130243a7a5b33c54a444e54842e6a9e133de08b5ad7b5861cd8ed9a6a5bc96a"
 dependencies = [
  "webview2-com-macros",
  "webview2-com-sys",
- "windows",
+ "windows 0.61.3",
  "windows-core 0.61.2",
- "windows-implement",
- "windows-interface",
+ "windows-implement 0.60.2",
+ "windows-interface 0.59.3",
 ]
 
 [[package]]
@@ -6169,7 +6498,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "381336cfffd772377d291702245447a5251a2ffa5bad679c99e61bc48bacbf9c"
 dependencies = [
  "thiserror 2.0.17",
- "windows",
+ "windows 0.61.3",
  "windows-core 0.61.2",
 ]
 
@@ -6221,6 +6550,16 @@ dependencies = [
 
 [[package]]
 name = "windows"
+version = "0.57.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12342cb4d8e3b046f3d80effd474a7a02447231330ef77d71daa6fbc40681143"
+dependencies = [
+ "windows-core 0.57.0",
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows"
 version = "0.61.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9babd3a767a4c1aef6900409f85f5d53ce2544ccdfaa86dad48c91782c6d6893"
@@ -6243,12 +6582,24 @@ dependencies = [
 
 [[package]]
 name = "windows-core"
+version = "0.57.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2ed2439a290666cd67ecce2b0ffaad89c2a56b976b736e6ece670297897832d"
+dependencies = [
+ "windows-implement 0.57.0",
+ "windows-interface 0.57.0",
+ "windows-result 0.1.2",
+ "windows-targets 0.52.6",
+]
+
+[[package]]
+name = "windows-core"
 version = "0.61.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c0fdd3ddb90610c7638aa2b3a3ab2904fb9e5cdbecc643ddb3647212781c4ae3"
 dependencies = [
- "windows-implement",
- "windows-interface",
+ "windows-implement 0.60.2",
+ "windows-interface 0.59.3",
  "windows-link 0.1.3",
  "windows-result 0.3.4",
  "windows-strings 0.4.2",
@@ -6260,8 +6611,8 @@ version = "0.62.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8e83a14d34d0623b51dce9581199302a221863196a1dde71a7663a4c2be9deb"
 dependencies = [
- "windows-implement",
- "windows-interface",
+ "windows-implement 0.60.2",
+ "windows-interface 0.59.3",
  "windows-link 0.2.1",
  "windows-result 0.4.1",
  "windows-strings 0.5.1",
@@ -6280,9 +6631,31 @@ dependencies = [
 
 [[package]]
 name = "windows-implement"
+version = "0.57.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9107ddc059d5b6fbfbffdfa7a7fe3e22a226def0b2608f72e9d552763d3e1ad7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
+name = "windows-implement"
 version = "0.60.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "053e2e040ab57b9dc951b72c264860db7eb3b0200ba345b4e4c3b14f67855ddf"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.114",
+]
+
+[[package]]
+name = "windows-interface"
+version = "0.57.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29bee4b38ea3cde66011baa44dba677c432a78593e202392d1e9070cf2a7fca7"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6331,6 +6704,15 @@ dependencies = [
  "windows-link 0.2.1",
  "windows-result 0.4.1",
  "windows-strings 0.5.1",
+]
+
+[[package]]
+name = "windows-result"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e383302e8ec8515204254685643de10811af0ed97ea37210dc26fb0032647f8"
+dependencies = [
+ "windows-targets 0.52.6",
 ]
 
 [[package]]
@@ -6712,7 +7094,7 @@ dependencies = [
  "webkit2gtk",
  "webkit2gtk-sys",
  "webview2-com",
- "windows",
+ "windows 0.61.3",
  "windows-core 0.61.2",
  "windows-version",
  "x11-dl",

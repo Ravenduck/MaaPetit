@@ -2,16 +2,12 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
-import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPTS = ROOT / "scripts"
-if str(SCRIPTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS))
+import render_release_card as card
 
-import render_release_card as card  # noqa: E402
+ROOT = Path(__file__).resolve().parents[1]
 
 
 SAMPLE_CHANGELOG = """# 更新日志
@@ -50,6 +46,23 @@ class ReleaseCardTests(unittest.TestCase):
         self.assertEqual(parsed.contributors, ["@alice", "@bob", "@charlie"])
         self.assertEqual(parsed.total_items, 4)
         self.assertEqual(parsed.omitted_items, 0)
+
+    def test_parse_version_section_recognizes_refactor_category(self):
+        changelog = (
+            "# 更新日志\n\n"
+            "## [0.2.7] - 2026-12-12\n\n"
+            "### ♻️ 重构\n\n"
+            "- (钓鱼架构) 将钓鱼结果与内部通道重构为显式类型，提升模块可维护性。 @frank\n"
+        )
+        parsed = card.parse_changelog_section(changelog, "0.2.7")
+        self.assertEqual([(c.key, c.label) for c in parsed.categories], [("refactor", "重构")])
+        self.assertEqual(parsed.categories[0].items[0].module, "钓鱼架构")
+        self.assertEqual(parsed.contributors, ["@frank"])
+        if importlib.util.find_spec("PIL") is not None:
+            with tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "refactor-card.png"
+                card.render_release_card(parsed, out)
+                self.assertTrue(out.read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
 
     def test_condense_bullet_keeps_short_and_trims_long_at_semicolon(self):
         short = "修复启动闪退问题。"

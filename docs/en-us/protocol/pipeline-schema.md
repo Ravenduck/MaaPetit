@@ -9,7 +9,8 @@ resource/
 ├── icon.png                     # Application & tray icon
 ├── i18n/
 │   ├── zh_cn.json               # Simplified/Traditional Chinese UI dictionary
-│   └── en_us.json               # English (and fallback JA/KO) UI dictionary
+│   ├── en_us.json               # English (and fallback JA/KO) UI dictionary
+│   └── vi_vn.json               # Vietnamese UI dictionary (community-maintained)
 ├── image/                       # Cropped 720p UI templates (such as bite_icon.png)
 ├── model/
 │   ├── coastal/
@@ -25,7 +26,7 @@ resource/
     ├── common.json              # 24 nodes: task entries, main-screen OCR, message sink
     ├── exploration.json         # 14 nodes: Resident Assist entry + 13 carrier nodes
     ├── game_keys.json           # 7 nodes: configurable keybind dispatchers
-    ├── runtime_options.json     # 2 nodes: FocusLost & DisplayProfile carriers
+    ├── runtime_options.json     # 3 nodes: FocusLost, DisplayProfile & MouseMotion carriers
     └── start_game.json          # 14 nodes: launcher & login OCR state machine
 ```
 
@@ -37,7 +38,7 @@ When `GameDisplayProfile` is switched to `Fullscreen16x10` (`MaaPetit_DisplayPro
 
 ## Pipeline JSON Files & Node Patterns
 
-MaaFramework merges all five `resource/pipeline/*.json` files (61 nodes total) into one flat namespace prefixed with `MaaPetit_`:
+MaaFramework merges all five `resource/pipeline/*.json` files (62 nodes total) into one flat namespace prefixed with `MaaPetit_`:
 
 ### 1. Custom Action Entry Nodes (`common.json`, `exploration.json`, `start_game.json`)
 
@@ -67,10 +68,10 @@ When a user changes an option in the UI, the option's `pipeline_override` overwr
 
 ### 2. Settings Carrier Nodes (`runtime_options.json`, `exploration.json`)
 
-Global options that affect every task (such as `FocusLostBehavior`, `GameDisplayProfile`, and the 11 Resident Assist toggles) target carrier nodes bound to `"custom_action": "maapetit.feature_settings"`:
+Global options that affect every task (such as `FocusLostBehavior`, `GameDisplayProfile`, `MouseMotionSpeed`, and the 11 Resident Assist toggles) target carrier nodes bound to `"custom_action": "maapetit.feature_settings"`:
 
-- `runtime_options.json`: `MaaPetit_FocusLost` (`mode: "pause"`), `MaaPetit_DisplayProfile` (`profile: "Windowed16x9"`).
-- `exploration.json`: `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter`, `MaaPetit_Assist_Fishing`, `MaaPetit_Assist_AutoEat`, `MaaPetit_Assist_AutoJump`, `MaaPetit_Assist_AutoCatch`, `MaaPetit_Assist_AutoBug`, `MaaPetit_Assist_Rhythm`, `MaaPetit_Assist_Cooking`, `MaaPetit_Assist_Footprints`, `MaaPetit_Assist_Encyclopedia`.
+- `runtime_options.json`: `MaaPetit_FocusLost` (`mode: "pause"`), `MaaPetit_DisplayProfile` (`profile: "Windowed16x9"`), `MaaPetit_MouseMotion` (`speed: "instant"`).
+- `exploration.json`: `MaaPetit_Assist_Dialogue`, `MaaPetit_Assist_DialogueChoice`, `MaaPetit_Assist_Pickup`, `MaaPetit_Assist_PickupFilter`, `MaaPetit_Assist_Fishing`, `MaaPetit_Assist_AutoEat`, `MaaPetit_Assist_AutoJump`, `MaaPetit_Assist_AutoSprint`, `MaaPetit_Assist_AutoCatch`, `MaaPetit_Assist_AutoBug`, `MaaPetit_Assist_Rhythm`, `MaaPetit_Assist_Cooking`, `MaaPetit_Assist_Crafting`, `MaaPetit_Assist_Footprints`, `MaaPetit_Assist_Encyclopedia`.
 
 These carrier nodes return `RunResult(success=True)` if executed directly; their primary role is holding overridden `custom_action_param` JSON so any active Python session can query `client_config.node_action_params(context, "MaaPetit_FocusLost")` via `context.get_node_data()`.
 
@@ -85,9 +86,9 @@ These carrier nodes return `RunResult(success=True)` if executed directly; their
 
 ## Registered Custom Actions & Recognitions
 
-All Python extensions register through decorators in `agent/registration.py` (`@agent_action` and `@agent_recognition`) when `agent/main.py` imports the 11 modules under `agent/action/` and 1 module under `agent/recognition/`.
+All Python extensions register through decorators in `agent/registration.py` (`@agent_action` and `@agent_recognition`) when `agent/main.py` imports the 12 modules under `agent/action/` and 1 module under `agent/recognition/`.
 
-The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 PascalCase utility/placeholder custom actions** (21 `@agent_action` handlers total), and **1 custom recognition** (`maapetit.ui_template`).
+The codebase registers **18 `maapetit.*` namespaced custom actions**, **4 PascalCase utility/placeholder custom actions** (22 `@agent_action` handlers total), and **1 custom recognition** (`maapetit.ui_template`).
 
 ### Custom Actions (`@agent_action`)
 
@@ -102,13 +103,13 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 | `maapetit.claim_bazaar_daily` | `ClaimBazaarDailyAction` | `agent/action/claim_tasks.py` | Standard | Travels to Galactic Bazaar and completes daily social claims |
 | `maapetit.auto_navigate` | `AutoNavigateAction` | `agent/action/claim_tasks.py` | Standard | 3D navigation to Galactic Bazaar (via Elsasani), Elsasani, or custom Neighbor |
 | `maapetit.redeem_codes` | `RedeemCodesAction` | `agent/action/claim_tasks.py` | Standard | Redeems built-in launch codes and user-supplied gift codes |
-| `maapetit.fishing` | `FishingAction` | `agent/action/fishing.py` | Standard | Spot auto-fishing with fish-shadow aim, golden-rim priority, auto-eat, and radiant catch stats |
 | `maapetit.coastal_fishing` | `CoastalFishingAction` | `agent/action/coastal_fishing.py` | Standard | Coastal patrol sprint, coastline segmentation, smooth 180-deg turn, `M`-map return to sea, and fishing (supports `patrol_only: true` via `MaaPetit_CoastalPatrolTest`) |
 | `maapetit.bazaar_bridge_fishing` | `BazaarBridgeFishingAction` | `agent/action/bazaar_bridge_fishing.py` | Standard | Galactic Bazaar H-bridge patrol fishing with player-competition avoidance |
 | `maapetit.auto_cook` | `AutoCookAction` | `agent/action/cooking.py` | Standard | Continuous stovetop cooking with configurable ingredient quality range (`blue`/`purple`/`gold`) and confirmation modal handling |
 | `maapetit.exploration` | `ExplorationAction` | `agent/action/exploration.py` | Standard | Resident Assist background loop driving all 11 exploration helpers |
-| `maapetit.feature_settings` | `FeatureSettingsAction` | `agent/action/daily_config.py` | — | No-op carrier action storing `pipeline_override` settings on `MaaPetit_FocusLost`, `MaaPetit_DisplayProfile`, and `MaaPetit_Assist_*` |
+| `maapetit.feature_settings` | `FeatureSettingsAction` | `agent/action/daily_config.py` | — | No-op carrier action storing `pipeline_override` settings on `MaaPetit_FocusLost`, `MaaPetit_DisplayProfile`, `MaaPetit_MouseMotion`, and `MaaPetit_Assist_*` |
 | `maapetit.daily_module` | `DailyModuleAction` | `agent/action/daily_tasks.py` | Standard | Dispatches single `[daily]` placeholder modules (`crop_market`, `galactic_bazaar`) |
+| `maapetit.shop_item_scan` | `ShopItemScanAction` | `agent/action/shop_item_scan.py` | Standard | Runs the Glenn Shop item-scan key pipeline, including title/item OCR and aggregator publishing |
 | `maapetit.game_key` | `GameKeyAction` | `agent/action/game_key.py` | — | Resolves and sends configured logical game key actions |
 | `PressConfiguredKeyAction` | `PressConfiguredKeyAction` | `agent/action/game_key.py` | — | Sends the key configured on `MaaPetit_Key_*` nodes in `game_keys.json` |
 | `LogMessageAction` | `LogMessageAction` | `agent/action/daily_config.py` | — | Writes `message` to `message_log` via `MaaPetit_Daily_Message` |
@@ -116,6 +117,7 @@ The codebase registers **17 `maapetit.*` namespaced custom actions**, **4 Pascal
 | `InspectUIAction` | `InspectUIAction` | `agent/action/daily_tasks.py` | — | Captures tagged UI frames and OCR dumps for `inspect_daily_ui` (`developer` group) |
 
 > [!NOTE]
+
 ### Custom Recognition (`maapetit.ui_template`)
 
 `UITemplateRecognition` (`agent/recognition/ui_template.py`) performs brightness-thresholded or HSV color-filtered template matching via `cv2.matchTemplate(..., cv2.TM_CCORR_NORMED)` against assets inside `resource/image/`.
@@ -133,23 +135,24 @@ On match, `analyze()` returns `CustomRecognition.AnalyzeResult(box=[x, y, w, h],
 
 ## ONNX Model Manifest & Lock Verification
 
-`resource/model/` contains six files across three subdirectories:
+`resource/model/` contains seven files across four subdirectories (all six ONNX models use Opset >= 13 and FP16-B weight storage produced by `scripts/optimize_onnx_models.py`, keeping FP32 compute and I/O):
 
 | Path | Size (Bytes) | Runtime Engine | Role |
 | --- | --- | --- | --- |
-| `resource/model/ocr/det.onnx` | `9,893,172` | MaaFramework ONNX Runtime | PP-OCRv6 small text box detection |
-| `resource/model/ocr/rec.onnx` | `21,146,753` | MaaFramework ONNX Runtime | PP-OCRv6 small text line recognition |
+| `resource/model/ocr/det.onnx` | `5,000,578` | MaaFramework ONNX Runtime | PP-OCRv6 small text box detection |
+| `resource/model/ocr/rec.onnx` | `10,627,354` | MaaFramework ONNX Runtime | PP-OCRv6 small text line recognition |
 | `resource/model/ocr/keys.txt` | `93,655` | MaaFramework ONNX Runtime | PP-OCRv6 character vocabulary |
-| `resource/model/fish/fish_det.onnx` | `12,706,973` | `agent/ort_ctypes.py` (`cv2.dnn` fallback) | Fish shadow bounding-box and golden-rim detection |
-| `resource/model/coastal/coastal_seg.onnx` | `7,650,710` | `agent/ort_ctypes.py` (`cv2.dnn` fallback) | Walkable shoreline vs water segmentation for coastal patrol |
-| `resource/model/coastal/reticle_cls.onnx` | `224,536` | `agent/coastal_ai.py` (`ort_ctypes` / `cv2.dnn`) | Cast landing reticle classification |
+| `resource/model/fish/fish_det.onnx` | `6,390,551` | `agent/ort_ctypes.py` (`cv2.dnn` fallback) | Fish shadow bounding-box and golden-rim detection |
+| `resource/model/coastal/coastal_seg.onnx` | `3,869,965` | `agent/ort_ctypes.py` (`cv2.dnn` fallback) | Walkable shoreline vs water segmentation for coastal patrol |
+| `resource/model/coastal/reticle_cls.onnx` | `114,742` | `agent/coastal_ai.py` (`ort_ctypes` / `cv2.dnn`) | Cast landing reticle classification |
+| `resource/model/inland/inland_seg.onnx` | `3,829,480` | `agent/inland_ai.py` (`ort_ctypes` / `cv2.dnn`) | Four-class inland water, white-line route, and tilled-soil segmentation |
 
 ### `build/resource-models.lock.json`
 
-The three PP-OCRv6 small files from `MaaXYZ/MaaCommonAssets` (`OCR/ppocr_v6/small`, revision `dabcd4681ac990dc4361de26416d986abd80e4aa`, MIT / Apache-2.0) are pinned by exact byte size and SHA-256 in `build/resource-models.lock.json`:
+The three PP-OCRv6 small files from `MaaXYZ/MaaCommonAssets` (`OCR/ppocr_v6/small`, revision `dabcd4681ac990dc4361de26416d986abd80e4aa`, MIT / Apache-2.0; both `.onnx` files converted to FP16-B via `scripts/optimize_onnx_models.py`) are pinned by exact byte size and SHA-256 in `build/resource-models.lock.json`:
 
-- `resource/model/ocr/det.onnx`: `66c0f34caaf432553710fd9973a7134d8cf924db7109310c3d2562dcc39b209d`
+- `resource/model/ocr/det.onnx`: `d5608df1f49e7bce2373266127c0171cfb55bcd97d2937ef46db17eeabf5c2f6`
 - `resource/model/ocr/keys.txt`: `769e7fa79bb297b5f18d8dbd149e364a45bc61f2b3f574e5ea836f0b261c23a6`
-- `resource/model/ocr/rec.onnx`: `7dcf6298d77d2a6eb44c1ebeed990826ca895a9c68d955a3eace00763d052949`
+- `resource/model/ocr/rec.onnx`: `3095a0b67a50723faaa977eda5694e1c560fa472d3f4972787dff6943986fdd9`
 
 `python scripts/release.py check` verifies both `st_size` and `sha256` of every entry in `build/resource-models.lock.json` before allowing a build or CI pass. Updating any OCR asset requires updating `build/resource-models.lock.json` and license notices in `THIRD_PARTY_NOTICES.md` in the same commit.

@@ -5,16 +5,22 @@ import { renderToStaticMarkup } from 'react-dom/server';
 const fixture = vi.hoisted(() => ({
   state: {} as Record<string, any>,
   busy: false,
-  fishing: false,
+  assistEnabled: false,
+  external: false,
+  dailyReserved: false,
   desktop: true,
+  invoke: vi.fn(),
   install: vi.fn(),
   restart: vi.fn(),
   save: vi.fn(),
   clear: vi.fn(),
   warning: vi.fn(),
   error: vi.fn(),
+  suspend: vi.fn(),
+  resume: vi.fn(),
   download: vi.fn(),
   check: vi.fn(),
+  platformCanInstall: true,
   FallbackUpdateError: class extends Error {
     fallbackDir: string;
 
@@ -25,15 +31,27 @@ const fixture = vi.hoisted(() => ({
   },
 }));
 
+vi.mock('@tauri-apps/api/core', () => ({ invoke: fixture.invoke }));
 vi.mock('@/stores/appStore', () => ({
   useAppStore: Object.assign(
     (select?: (state: any) => unknown) => select ? select(fixture.state) : fixture.state,
     { getState: () => fixture.state },
   ),
 }));
-vi.mock('@/utils/paths', () => ({ isTauri: () => fixture.desktop }));
-vi.mock('@/services/explorationService', () => ({ explorationOwnsWindow: () => fixture.busy }));
-vi.mock('@/services/fishingService', () => ({ fishingBusy: () => fixture.fishing }));
+vi.mock('@/utils/paths', () => ({
+  isTauri: () => fixture.desktop,
+  detectPlatform: () => (fixture.platformCanInstall ? 'windows' : 'linux'),
+  isLinuxOS: () => !fixture.platformCanInstall,
+  isWindowsOS: () => fixture.platformCanInstall,
+  isWaylandSession: () => !fixture.platformCanInstall,
+}));
+vi.mock('@/services/explorationService', () => ({
+  explorationOwnsWindow: () => fixture.busy,
+  explorationEnabled: () => fixture.assistEnabled,
+  dailyWindowReserved: () => fixture.dailyReserved,
+  suspendExplorationForUpdate: fixture.suspend,
+  resumeExplorationAfterUpdate: fixture.resume,
+}));
 vi.mock('@/i18n', () => ({
   default: { t: (key: string) => key },
   getInterfaceLangKey: () => 'zh-CN',
@@ -55,24 +73,30 @@ vi.mock('@/services/updateService', async importOriginal => {
     downloadUpdate: fixture.download,
     getUpdateSavePath: async () => 'cache/update.zip',
     savePendingUpdateInfo: vi.fn(),
-    isExecutableInstaller: () => false,
+    isExecutableInstaller: () => fixture.external,
     isDebugVersion: () => false,
     isActionableGitHubError: actual.isActionableGitHubError,
     MIRRORCHYAN_ERROR_CODES: actual.MIRRORCHYAN_ERROR_CODES,
     FallbackUpdateError: fixture.FallbackUpdateError,
     checkAndPrepareDownload: fixture.check,
+    platformHasInstallableUpdate: () => fixture.platformCanInstall,
   };
 });
 vi.mock('../src/components/ui/Modal', () => ({
   ModalPortal: ({ children }: { children: ReactNode }) => children,
+  // DialogFrame 依赖这个 hook；Settings 分区渲染了指南弹窗，缺了它会直接抛错。
+  useModalFocusTrap: () => () => true,
 }));
 
 import {
   applyUpdateAndRestart,
+  checkForSilentUpdate,
   checkForUpdateNow,
   hasActionableUpdateAttention,
   scheduleAutoUpdateChecks,
+  setAutoTaskLaunchPending,
   startUpdateDownload,
+  tryAutoInstallUpdate,
   updateStatusTranslationKey,
 } from '../src/services/silentUpdater';
 import {
@@ -93,8 +117,19 @@ import koKR from '../src/i18n/locales/ko-KR';
 beforeEach(() => {
   vi.clearAllMocks();
   fixture.busy = false;
-  fixture.fishing = false;
+  fixture.assistEnabled = false;
+  fixture.external = false;
+  fixture.dailyReserved = false;
   fixture.desktop = true;
+  // 暂停常驻辅助成功后窗口就不再被它占用，用来复现真实的「暂停 → 安装」流程。
+  fixture.suspend.mockImplementation(async () => {
+    fixture.busy = false;
+    return true;
+  });
+  fixture.resume.mockImplementation(() => {
+    fixture.busy = true;
+  });
+  fixture.invoke.mockImplementation(async (cmd: string) => (cmd === 'begin_update_install' ? true : undefined));
   fixture.state = {
     downloadStatus: 'completed',
     installStatus: 'idle',
@@ -129,6 +164,8 @@ beforeEach(() => {
     setSettingsTargetSection: vi.fn(),
     setCurrentPage: vi.fn(),
   };
+  // 默认按「当前平台有可安装包」跑原有场景；Linux 相关的用例会自己翻转这个开关。
+  fixture.platformCanInstall = true;
   vi.stubGlobal('navigator', { userAgent: 'Windows NT 10.0' });
   fixture.install.mockResolvedValue(true);
   fixture.restart.mockResolvedValue(undefined);
@@ -238,19 +275,158 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
   });
 });
 
-describe('explicit apply and silent download controller', () => {
-  it.each(['task', 'exploration', 'fishing'])('refuses to interrupt %s', async kind => {
+describe('Linux has no installable update package', () => {
+  beforeEach(() => {
+    // 模拟 Linux：GitHub release 无 linux 资产、Mirror酱对 os=linux 返回 8001。
+    fixture.platformCanInstall = false;
+  });
+
+  const linuxInfo: UpdateInfo = {
+    hasUpdate: true,
+    versionName: '0.2.7',
+    releaseNote: '',
+    // 实测：Mirror酱对 os=linux 直接返回 code 8001；GitHub release 里也没有 linux 资产。
+    errorCode: 8001,
+    errorMessage: 'resource not found',
+  };
+
+  it('does not raise attention for “no package for this platform”', () => {
+    // 这正是修复的判据：Linux 上「该平台无资源」是常态，不该在状态栏亮黄标。
+    expect(hasActionableUpdateAttention(linuxInfo)).toBe(false);
+    expect(updateIndicatorState('idle', 'idle', linuxInfo)).toBe('hidden');
+  });
+
+  it('still raises attention for GitHub auth problems on Linux', () => {
+    // 只有平台自身的原因被吞掉；可操作的凭据问题仍要提示。
+    expect(
+      hasActionableUpdateAttention({
+        hasUpdate: false,
+        versionName: '0.2.6',
+        releaseNote: '',
+        githubError: { code: 'unauthorized', message: 'fixture auth failure' },
+      }),
+    ).toBe(true);
+  });
+
+  it('keeps the original semantics on platforms that ship packages', () => {
+    // 同一份「有更新但没有下载链接」在 Windows 上仍然需要提示 ——
+    // 说明上面那条的差异确实来自平台判断，而不是断言写宽了。
+    const windowsInfo: UpdateInfo = { hasUpdate: true, versionName: '0.2.7', releaseNote: '' };
+    try {
+      fixture.platformCanInstall = true;
+      expect(hasActionableUpdateAttention(windowsInfo)).toBe(true);
+      expect(hasActionableUpdateAttention(linuxInfo)).toBe(true);
+    } finally {
+      fixture.platformCanInstall = false;
+    }
+    expect(hasActionableUpdateAttention(windowsInfo)).toBe(false);
+  });
+});
+
+describe('mandatory auto-update and idle install controller', () => {
+  it.each(['task', 'dailyWindow'])('refuses to interrupt %s', async kind => {
     fixture.state.instances = kind === 'task' ? [{ isRunning: true }] : [];
-    fixture.busy = kind === 'exploration';
-    fixture.fishing = kind === 'fishing';
+    fixture.dailyReserved = kind === 'dailyWindow';
 
     await applyUpdateAndRestart();
 
+    expect(fixture.suspend).not.toHaveBeenCalled();
     expect(fixture.warning).toHaveBeenCalledOnce();
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    fixture.warning.mockClear();
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.warning).not.toHaveBeenCalled();
     expect(fixture.install).not.toHaveBeenCalled();
   });
 
-  it('applies only on explicit call and serializes duplicate clicks', async () => {
+  it('pre-empts the resident assist for a manual install instead of refusing', async () => {
+    // 用户点了「安装」而只有常驻辅助在跑：不该再弹「请先关闭」把请求挡回去。
+    fixture.busy = true;
+
+    await applyUpdateAndRestart();
+
+    expect(fixture.suspend).toHaveBeenCalledOnce();
+    expect(fixture.warning).not.toHaveBeenCalled();
+    expect(fixture.install).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('pre-empts the resident assist for the automatic install as well', async () => {
+    fixture.busy = true;
+
+    await expect(tryAutoInstallUpdate()).resolves.toBe(true);
+
+    expect(fixture.suspend).toHaveBeenCalledOnce();
+    expect(fixture.warning).not.toHaveBeenCalled();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it('pre-empts the assist while it is only enabled (starting / waiting)', async () => {
+    // 还没置 needsStop：轮询随时会拉起任务，仍要先暂停再抢安装锁。
+    fixture.assistEnabled = true;
+
+    await applyUpdateAndRestart();
+
+    expect(fixture.suspend).toHaveBeenCalledOnce();
+    expect(fixture.install).toHaveBeenCalledOnce();
+  });
+
+  it('does not re-enter the install when pausing the assist notifies subscribers', async () => {
+    // 暂停会同步触发 store 订阅 → App 立刻再调一次 tryAutoInstallUpdate()，必须被 applying 挡住。
+    fixture.busy = true;
+    fixture.suspend.mockImplementationOnce(async () => {
+      fixture.busy = false;
+      void tryAutoInstallUpdate();
+      return true;
+    });
+
+    await applyUpdateAndRestart();
+
+    expect(fixture.suspend).toHaveBeenCalledOnce();
+    expect(fixture.invoke.mock.calls.filter(([cmd]) => cmd === 'begin_update_install')).toHaveLength(1);
+    expect(fixture.install).toHaveBeenCalledOnce();
+    // 第二次调用提前返回，绝不能把安装中途的辅助恢复回去。
+    expect(fixture.resume).not.toHaveBeenCalled();
+  });
+
+  it('retries begin_update_install only while a suspended task settles', async () => {
+    fixture.busy = true;
+    fixture.invoke.mockImplementation(async (cmd: string) => (cmd === 'begin_update_install' ? false : undefined));
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(false);
+
+    const beginCalls = () => fixture.invoke.mock.calls.filter(([cmd]) => cmd === 'begin_update_install');
+    expect(beginCalls()).toHaveLength(3);
+
+    fixture.invoke.mockClear();
+    fixture.suspend.mockClear();
+    fixture.busy = false;
+    await expect(applyUpdateAndRestart()).resolves.toBe(false);
+    expect(beginCalls()).toHaveLength(1);
+  });
+
+  it('hands the window back when the install fails', async () => {
+    fixture.busy = true;
+    fixture.install.mockResolvedValueOnce(false);
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(false);
+
+    expect(fixture.resume).toHaveBeenCalledOnce();
+    expect(fixture.restart).not.toHaveBeenCalled();
+  });
+
+  it('hands the window back when an external installer takes over', async () => {
+    fixture.busy = true;
+    fixture.external = true;
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(true);
+
+    expect(fixture.resume).toHaveBeenCalledOnce();
+    expect(fixture.restart).not.toHaveBeenCalled();
+  });
+
+  it('serializes duplicate install triggers and restarts with afterUpdate guard', async () => {
     expect(fixture.install).not.toHaveBeenCalled();
 
     await Promise.all([applyUpdateAndRestart(), applyUpdateAndRestart()]);
@@ -263,10 +439,11 @@ describe('explicit apply and silent download controller', () => {
     }));
     expect(fixture.clear).toHaveBeenCalledOnce();
     expect(fixture.restart).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
     expect(fixture.state.setShowUpdateDialog).not.toHaveBeenCalledWith(true);
   });
 
-  it('reports install failure without restarting and allows another click', async () => {
+  it('reports install failure without restarting, skips auto-retry loop, and allows manual retry', async () => {
     fixture.install.mockRejectedValueOnce(new Error('fallback directory C:/new-version'));
 
     await applyUpdateAndRestart();
@@ -275,19 +452,49 @@ describe('explicit apply and silent download controller', () => {
     expect(fixture.state.installStatus).toBe('failed');
     expect(fixture.restart).not.toHaveBeenCalled();
 
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.install).toHaveBeenCalledTimes(1);
+
     await applyUpdateAndRestart();
     expect(fixture.restart).toHaveBeenCalledOnce();
   });
 
-  it('finishes a background download without applying or opening a panel', async () => {
+  it('auto-installs and restarts immediately after download completes when idle', async () => {
     fixture.state.downloadStatus = 'idle';
+    fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
+
+    await startUpdateDownload();
+    await vi.waitFor(() => expect(fixture.restart).toHaveBeenCalledOnce());
+
+    expect(fixture.state.downloadStatus).toBe('completed');
+    expect(fixture.install).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('defers auto-install while a task is running, then installs once idle', async () => {
+    fixture.state.downloadStatus = 'idle';
+    fixture.state.instances = [{ isRunning: true }];
     fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
 
     await startUpdateDownload();
 
     expect(fixture.state.downloadStatus).toBe('completed');
     expect(fixture.install).not.toHaveBeenCalled();
-    expect(fixture.state.setShowUpdateDialog).not.toHaveBeenCalled();
+    expect(fixture.warning).not.toHaveBeenCalled();
+
+    fixture.state.instances = [];
+    await expect(tryAutoInstallUpdate()).resolves.toBe(true);
+    expect(fixture.install).toHaveBeenCalledOnce();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('defers auto-install while autostart launch is pending, then triggers when settled', async () => {
+    setAutoTaskLaunchPending(true);
+    await expect(tryAutoInstallUpdate()).resolves.toBe(false);
+    expect(fixture.install).not.toHaveBeenCalled();
+
+    setAutoTaskLaunchPending(false);
+    await vi.waitFor(() => expect(fixture.restart).toHaveBeenCalledOnce());
   });
 });
 
@@ -505,7 +712,7 @@ describe('persistent installation recovery state', () => {
     }
   });
 
-  it('downloads an available update after a user check when auto-update is disabled', async () => {
+  it('always checks and downloads regardless of legacy autoUpdate=false config', async () => {
     vi.stubEnv('DEV', false);
     const result = {
       hasUpdate: true,
@@ -515,15 +722,36 @@ describe('persistent installation recovery state', () => {
       filename: 'update.zip',
     };
     fixture.check.mockResolvedValue(result);
+    fixture.download.mockResolvedValue({ success: true, actualSavePath: 'cache/update.zip' });
+    fixture.state.instances = [{ isRunning: true }];
     fixture.state.mirrorChyanSettings = { autoUpdate: false, channel: 'stable' };
     fixture.state.projectInterface.github = 'architect9331/MaaPetit';
     fixture.state.downloadStatus = 'idle';
 
-    await checkForUpdateNow();
+    await checkForSilentUpdate(true);
 
     expect(fixture.check).toHaveBeenCalledOnce();
     expect(fixture.state.updateInfo).toEqual(result);
     expect(fixture.download).toHaveBeenCalledOnce();
+  });
+
+  it('omits any opt-out auto-update switch from settings and relies on channel switching', () => {
+    vi.stubEnv('DEV', false);
+    fixture.state.downloadStatus = 'idle';
+    fixture.state.updateInfo = null;
+    fixture.state.projectInterface = {
+      name: 'MaaPetit',
+      version: '0.2.1',
+      mirrorchyan_rid: 'fixture-project',
+      github: 'https://github.com/example/fixture',
+    };
+    fixture.state.language = 'zh-CN';
+    fixture.state.interfaceTranslations = { 'zh-CN': {} };
+
+    const settings = renderToStaticMarkup(createElement(UpdateSection));
+    expect(settings).toContain('mirrorChyan.channelStable');
+    expect(settings).toContain('mirrorChyan.channelBeta');
+    expect(settings).not.toContain('aria-label="silentUpdate.autoUpdate"');
   });
 });
 
