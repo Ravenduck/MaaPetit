@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Collection
 from dataclasses import dataclass
+import functools
 from pathlib import Path
 import re
 from typing import Literal
@@ -26,6 +27,11 @@ from maapetit.agent.fish_rarity import (
     normalize_fish_lookup_name,
     resolve_fish_rarity,
     resolve_truncated_fish_name,
+)
+from maapetit.agent.zh_text import (
+    ZH_RECIPE_AND_CROP_ALIASES,
+    normalize_zh_recipe_name,
+    to_simplified,
 )
 from maapetit.paths import app_root
 
@@ -389,8 +395,11 @@ ENGLISH_SHORE_INSECT_ALIASES: dict[str, str] = {
     "zebra mantis shrimp": "斑马螳螂虾",
 }
 
-# Common simplified/OCR variants for shore/insect names (e.g. 酢浆灰蝶 vs 酢漿灰蝶).
+# Common simplified/OCR variants for shore/insect names (e.g. 酢浆灰蝶 vs 酢漿灰蝶),
+# plus simplified forms of every Traditional regional alias so pre-simplified dialogue
+# OCR lines (e.g. `海倫娜閃蝶` -> `海伦娜闪蝶`) still resolve cleanly.
 CHINESE_SHORE_INSECT_ALIASES: dict[str, str] = {
+    **{to_simplified(k): v for k, v in TRAD_SHORE_INSECT_ALIASES.items()},
     **TRAD_SHORE_INSECT_ALIASES,
     "酢浆灰蝶": "酢漿灰蝶",
 }
@@ -457,6 +466,84 @@ FISH_CREATURE_NAMES: frozenset[str] = frozenset(
 )
 ALL_KNOWN_CREATURE_NAMES: frozenset[str] = frozenset(_CATALOG.keys())
 
+_CREATURE_NAME_EXCLUSIONS: frozenset[str] = frozenset(
+    {
+        *ALL_KNOWN_CREATURE_NAMES,
+        *(to_simplified(name) for name in ALL_KNOWN_CREATURE_NAMES),
+        *CHINESE_FISH_ALIASES.keys(),
+        *(to_simplified(alias) for alias in CHINESE_FISH_ALIASES),
+        *CHINESE_SHORE_INSECT_ALIASES.keys(),
+        *(to_simplified(alias) for alias in CHINESE_SHORE_INSECT_ALIASES),
+    }
+)
+
+
+@functools.lru_cache(maxsize=4)
+def _load_non_creature_names(root: Path | None = None) -> frozenset[str]:
+    """Lazily load and cache known non-creature item & recipe names from runtime data."""
+    names: set[str] = set()
+    base = Path(root) if root is not None else app_root()
+
+    price_path = base / "resource" / "data" / "material_prices.json"
+    raw_prices = read_json(price_path, default=None)
+    items = raw_prices.get("items") if isinstance(raw_prices, dict) else raw_prices
+    if isinstance(items, list):
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("category") or "") in _MATERIAL_CATEGORY_TO_KIND:
+                continue
+            name = str(item.get("name") or "").strip()
+            if name:
+                names.add(name)
+                names.add(to_simplified(name))
+
+    recipes_path = base / "resource" / "data" / "cuisine_recipes.json"
+    raw_recipes = read_json(recipes_path, default=None)
+    if isinstance(raw_recipes, list):
+        for recipe in raw_recipes:
+            if not isinstance(recipe, dict):
+                continue
+            name = str(recipe.get("name") or "").strip()
+            if name:
+                names.add(name)
+                names.add(to_simplified(name))
+
+    for alias, canonical in ZH_RECIPE_AND_CROP_ALIASES.items():
+        for candidate in (alias, canonical):
+            cleaned = str(candidate or "").strip()
+            if cleaned:
+                names.add(cleaned)
+                names.add(to_simplified(cleaned))
+
+    names.difference_update(_CREATURE_NAME_EXCLUSIONS)
+    return frozenset(names)
+
+
+def known_non_creature_names(root: Path | None = None) -> frozenset[str]:
+    """Return the cached set of known non-creature item and recipe names."""
+    return _load_non_creature_names(root)
+
+
+def is_known_non_creature_name(
+    name: str | None,
+    *,
+    root: Path | None = None,
+) -> bool:
+    """Return True if `name` matches a known non-creature crop, plant, flower, material, or dish."""
+    raw = str(name or "").strip()
+    if not raw:
+        return False
+    if lookup_creature(raw) is not None:
+        return False
+    known = _load_non_creature_names(root)
+    if raw in known:
+        return True
+    simplified = to_simplified(raw)
+    if simplified in known:
+        return True
+    return normalize_zh_recipe_name(simplified) in known
+
 _SAFE_LONG_CHINESE_CREATURE_ALIASES: dict[str, str] = {
     alias: target
     for alias, target in {**CHINESE_FISH_ALIASES, **CHINESE_SHORE_INSECT_ALIASES}.items()
@@ -483,6 +570,13 @@ def normalize_creature_lookup_name(name: str | None) -> str:
     alias_hit = CHINESE_SHORE_INSECT_ALIASES.get(raw)
     if alias_hit and alias_hit in _CATALOG:
         return alias_hit
+    simplified = to_simplified(raw)
+    if simplified != raw:
+        if simplified in _CATALOG:
+            return simplified
+        simp_alias = CHINESE_SHORE_INSECT_ALIASES.get(simplified)
+        if simp_alias and simp_alias in _CATALOG:
+            return simp_alias
     english_key = normalize_english_ocr_text(raw)
     if english_key:
         en_hit = ALL_ENGLISH_CREATURE_ALIASES.get(english_key)
@@ -491,7 +585,7 @@ def normalize_creature_lookup_name(name: str | None) -> str:
     fish_norm = normalize_fish_lookup_name(raw)
     if fish_norm in _CATALOG:
         return fish_norm
-    return raw
+    return simplified if simplified in _CATALOG else raw
 
 
 def lookup_creature(
@@ -541,45 +635,77 @@ def resolve_truncated_creature_name(
             return entry
         return None
 
+    # Never reinterpret a known crop, plant, flower, material, or dish as a clipped creature.
+    if is_known_non_creature_name(raw_name) or is_known_non_creature_name(cleaned):
+        return None
+
+    simplified = to_simplified(cleaned)
+    if len(simplified) < 2 or simplified.endswith(("的", "是")):
+        return None
+    if not all("\u4e00" <= ch <= "\u9fff" for ch in simplified):
+        return None
+
+    obs = str(observed_rarity or "").strip().lower()
+    obs_valid = obs if obs in ("gold", "purple", "normal") else None
+
     # Reuse the fish-specific heuristic when fish are allowed.
     if allowed_kinds is None or "fish" in allowed_kinds:
-        fish_hit = resolve_truncated_fish_name(raw_name, observed_rarity=observed_rarity)
+        fish_hit = resolve_truncated_fish_name(raw_name, observed_rarity=obs_valid)
         if fish_hit is not None and fish_hit in _CATALOG:
             entry = _CATALOG[fish_hit]
-            # Verify it does not also collide with a shore/insect suffix/prefix.
-            other_hits = [
-                c
-                for c in _CATALOG.values()
-                if c.kind != "fish"
-                and (allowed_kinds is None or c.kind in allowed_kinds)
-                and (c.name.endswith(cleaned) or c.name.startswith(cleaned))
-                and (
-                    observed_rarity not in ("gold", "purple", "normal")
-                    or c.rarity == observed_rarity
-                )
-            ]
-            if not other_hits:
-                return entry
+            rarity_ok = obs_valid is None or entry.rarity == obs_valid
+            # Do not resolve 2-char fragments into purple/gold fish without a confirmed badge rarity.
+            short_rare_ok = len(simplified) >= 3 or obs_valid is not None or entry.rarity == "normal"
+            if rarity_ok and short_rare_ok:
+                # Verify it does not also collide with a shore/insect suffix/prefix.
+                other_hits = [
+                    c
+                    for c in _CATALOG.values()
+                    if c.kind != "fish"
+                    and (allowed_kinds is None or c.kind in allowed_kinds)
+                    and (
+                        to_simplified(c.name).endswith(simplified)
+                        or to_simplified(c.name).startswith(simplified)
+                    )
+                    and (obs_valid is None or c.rarity == obs_valid)
+                ]
+                if not other_hits:
+                    return entry
 
-    if len(cleaned) < 2 or not _CJK_RE.search(cleaned):
+    # Non-fish (shore / insect) edge-clip resolution requires >=3 CJK chars and tight clip bounds;
+    # fish were already evaluated by the stricter fish heuristic above.
+    if len(simplified) < 3:
         return None
 
     pool = [
         entry
         for entry in _CATALOG.values()
-        if allowed_kinds is None or entry.kind in allowed_kinds
+        if entry.kind != "fish" and (allowed_kinds is None or entry.kind in allowed_kinds)
     ]
-    obs = str(observed_rarity or "").strip().lower()
-    if obs in ("gold", "purple", "normal"):
-        narrowed = [entry for entry in pool if entry.rarity == obs]
-        if narrowed:
-            pool = narrowed
+    if obs_valid is not None:
+        pool = [entry for entry in pool if entry.rarity == obs_valid]
+    if not pool:
+        return None
 
-    suffix_matches = [entry for entry in pool if entry.name.endswith(cleaned)]
+    suffix_matches = [
+        entry
+        for entry in pool
+        if (target := to_simplified(entry.name)).endswith(simplified)
+        and 1 <= len(target) - len(simplified) <= 3
+        and len(simplified) * 2 >= len(target)
+    ]
     if len(suffix_matches) == 1:
         return suffix_matches[0]
-    prefix_matches = [entry for entry in pool if entry.name.startswith(cleaned)]
-    if len(prefix_matches) == 1 and not suffix_matches:
+    if suffix_matches:
+        return None
+
+    prefix_matches = [
+        entry
+        for entry in pool
+        if (target := to_simplified(entry.name)).startswith(simplified)
+        and len(target) - len(simplified) == 1
+    ]
+    if len(prefix_matches) == 1:
         return prefix_matches[0]
     return None
 
@@ -619,30 +745,32 @@ def match_known_creature_in_text(
         return direct
 
     best: tuple[int, int, CreatureEntry] | None = None
-    for name, entry in _CATALOG.items():
-        if allowed_kinds is not None and entry.kind not in allowed_kinds:
-            continue
-        pos = text.rfind(name) if prefer_rightmost else text.find(name)
-        if pos < 0:
-            continue
-        end_pos = pos + len(name)
-        score = (end_pos, len(name)) if prefer_rightmost else (len(name), -pos)
-        if best is None or score > (best[0], best[1]):
-            best = (score[0], score[1], entry)
+    search_texts = (text,) if text.isascii() else (text, to_simplified(text))
+    for haystack in search_texts:
+        for name, entry in _CATALOG.items():
+            if allowed_kinds is not None and entry.kind not in allowed_kinds:
+                continue
+            pos = haystack.rfind(name) if prefer_rightmost else haystack.find(name)
+            if pos < 0:
+                continue
+            end_pos = pos + len(name)
+            score = (end_pos, len(name)) if prefer_rightmost else (len(name), -pos)
+            if best is None or score > (best[0], best[1]):
+                best = (score[0], score[1], entry)
 
-    for alias, target in _SAFE_LONG_CHINESE_CREATURE_ALIASES.items():
-        entry = _CATALOG.get(target)
-        if entry is None:
-            continue
-        if allowed_kinds is not None and entry.kind not in allowed_kinds:
-            continue
-        pos = text.rfind(alias) if prefer_rightmost else text.find(alias)
-        if pos < 0:
-            continue
-        end_pos = pos + len(alias)
-        score = (end_pos, len(alias)) if prefer_rightmost else (len(alias), -pos)
-        if best is None or score > (best[0], best[1]):
-            best = (score[0], score[1], entry)
+        for alias, target in _SAFE_LONG_CHINESE_CREATURE_ALIASES.items():
+            entry = _CATALOG.get(target)
+            if entry is None:
+                continue
+            if allowed_kinds is not None and entry.kind not in allowed_kinds:
+                continue
+            pos = haystack.rfind(alias) if prefer_rightmost else haystack.find(alias)
+            if pos < 0:
+                continue
+            end_pos = pos + len(alias)
+            score = (end_pos, len(alias)) if prefer_rightmost else (len(alias), -pos)
+            if best is None or score > (best[0], best[1]):
+                best = (score[0], score[1], entry)
 
     return best[2] if best is not None else None
 

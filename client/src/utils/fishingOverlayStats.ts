@@ -14,7 +14,10 @@ import {
   raritySortRank,
   type FishRarity,
 } from '@/utils/fishRarity';
-import { calculateCatchRatePct } from '@/utils/fishingStats';
+import i18n from '@/i18n';
+import { calcCatchesPerHour, calculateCatchRatePct } from '@/utils/fishingStats';
+import { runSession } from './harvestSnapshot';
+import { estimateFishingProfit, loadFishingProfitSettings } from './fishingProfit';
 
 /** 估算系数：参考图鉴基础/最高售价的 0.8 折算实际平均售价 */
 export const ESTIMATED_PRICE_FACTOR = 0.8;
@@ -66,6 +69,7 @@ export interface OverlaySpeciesItem {
   count: number;
   rarity: FishRarity;
   radiantCount: number;
+  radiantRevenue?: number;
   estimatedRevenue: number | null;
   hasPrice: boolean;
 }
@@ -110,7 +114,7 @@ export function splitRadiantOverlaySpecies(
         count: radiantQty,
         rarity: item.rarity,
         isRadiant: true,
-        estimatedRevenue: unitEst !== null ? Math.round(unitEst * radiantQty) : null,
+        estimatedRevenue: item.radiantRevenue ?? (unitEst !== null ? Math.round(unitEst * radiantQty) : null),
         hasPrice: item.hasPrice,
       });
     }
@@ -122,7 +126,9 @@ export function splitRadiantOverlaySpecies(
         count: regularQty,
         rarity: item.rarity,
         isRadiant: false,
-        estimatedRevenue: unitEst !== null ? Math.round(unitEst * regularQty) : null,
+        estimatedRevenue: item.radiantRevenue !== undefined && item.estimatedRevenue !== null
+          ? item.estimatedRevenue - item.radiantRevenue
+          : unitEst !== null ? Math.round(unitEst * regularQty) : null,
         hasPrice: item.hasPrice,
       });
     }
@@ -177,6 +183,24 @@ export interface OverlayLastCatchInfo {
   castNo: number;
 }
 
+export type FishingOverlayDataScope = 'session' | 'today';
+
+export interface OverlaySessionMeta {
+  sessionId: string;
+  revision?: number;
+  dayKey: string;
+  mode: FishingMode;
+  modeLabel: string;
+  status: string;
+  isRunning: boolean;
+  startedAtLabel: string;
+  durationSecs: number;
+  durationLabel: string;
+  appVersion: string | null;
+  deltaVsAvgPct: number | null;
+  isToday: boolean;
+}
+
 export interface FishingOverlayViewModel {
   dayKey: string;
   dateBadge: string;
@@ -209,29 +233,40 @@ export interface FishingOverlayViewModel {
   speciesCount: number;
   species: OverlaySpeciesItem[];
   lastCatch: OverlayLastCatchInfo | null;
+  dataScope?: FishingOverlayDataScope;
+  activeSession?: OverlaySessionMeta | null;
 }
 
-const WEEKDAY_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
-
-const MODE_SHORT_LABELS: Record<FishingMode, string> = {
-  coastal: '海岸',
-  bazaar_bridge: '街市',
-  inland_lake: '鱼塘',
-  spot: '定点',
-  assist: '常驻',
+const MODE_SHORT_KEYS: Record<FishingMode, string> = {
+  coastal: 'fishingIsland.modeShortCoastal',
+  bazaar_bridge: 'fishingIsland.modeShortBridge',
+  inland_lake: 'fishingIsland.modeShortLake',
+  spot: 'fishingIsland.modeShortSpot',
+  assist: 'fishingIsland.modeShortAssist',
 };
 
+function weekdayLabel(dayIndex: number): string {
+  const labels = i18n.t('schedule.weekdays', { returnObjects: true });
+  if (!Array.isArray(labels)) return '';
+  const label = labels[dayIndex];
+  return typeof label === 'string' ? label : '';
+}
+
 function formatDateBadge(dayKey: string): string {
+  const since = i18n.t('fishingIsland.dayStartsAt');
   const parts = dayKey.split('-').map(Number);
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
-    return `${dayKey} · 06:00起`;
+    return i18n.t('fishingIsland.dateBadgeRaw', { day: dayKey, since });
   }
   const [y, m, d] = parts;
   const dt = new Date(Date.UTC(y, m - 1, d));
   const mm = String(m).padStart(2, '0');
   const dd = String(d).padStart(2, '0');
-  const wk = WEEKDAY_ZH[dt.getUTCDay()] ?? '';
-  return `${mm}-${dd} ${wk} · 06:00起`;
+  return i18n.t('fishingIsland.dateBadge', {
+    date: `${mm}-${dd}`,
+    weekday: weekdayLabel(dt.getUTCDay()),
+    since,
+  });
 }
 
 function formatCompactDuration(seconds: number): string {
@@ -242,9 +277,9 @@ function formatCompactDuration(seconds: number): string {
     return `${hours}:${String(mins).padStart(2, '0')}`;
   }
   if (mins > 0) {
-    return `${mins}分`;
+    return i18n.t('fishingIsland.durationMinutes', { count: mins });
   }
-  return `${safe}秒`;
+  return i18n.t('fishingIsland.durationSeconds', { count: safe });
 }
 
 function gameDayHourOrder(hour: number): number {
@@ -525,6 +560,51 @@ function pickPrimaryMode(dayDoc?: FishingDayDoc): {
   return { mode: bestMode, catches: bestCatches, durationSecs: bestDuration };
 }
 
+// Day and session charts use the same game-day order (06:00, UTC+8).
+// Only a single-session view may use its last bucket as the current summary.
+function hourlySummary(day: FishingDayDoc | undefined, now: Date, scope: 'today' | 'session' | 'past') {
+  const currentHour = toServerDate(now.getTime()).getUTCHours();
+  const hours = buildHourlyMapFromDay(day);
+  const failures = buildHourlyFailureMapFromDay(day);
+  let catches = 0;
+  let seconds = 0;
+  const hourlySlots: OverlayHourSlot[] = [...hours]
+    .sort(([a], [b]) => gameDayHourOrder(a) - gameDayHourOrder(b))
+    .map(([hour, bucket]) => {
+      const { short, full } = formatHourRange(hour);
+      catches += bucket.catches;
+      seconds += bucket.active_secs;
+      return {
+        hour,
+        hourKey: String(hour).padStart(2, '0'),
+        label: short,
+        rangeLabel: full,
+        catches: bucket.catches,
+        activeSecs: bucket.active_secs,
+        cph: calcCatchesPerHour(bucket.catches, bucket.active_secs),
+        estimatedCph: calcCatchesPerHour(catches, seconds),
+        failures: failures.get(hour) ?? 0,
+        isCurrent: scope !== 'past' && hour === currentHour,
+      };
+    });
+  const previous = scope === 'past' ? undefined : hourlySlots.find(s => s.hour === (currentHour + 23) % 24);
+  const current = hourlySlots.find(s => s.isCurrent)
+    ?? (scope === 'today' ? undefined : hourlySlots[hourlySlots.length - 1]);
+  const prevHour: OverlayPrevHourSummary | null = previous ? {
+    rangeLabel: previous.rangeLabel,
+    catches: previous.catches,
+    activeMins: Math.max(1, Math.round(previous.activeSecs / 60)),
+    cph: previous.cph,
+  } : null;
+  const curHour: OverlayCurHourSummary | null = current ? {
+    rangeLabel: current.rangeLabel,
+    catches: current.catches,
+    elapsedMins: Math.max(1, Math.round(current.activeSecs / 60)),
+    cph: current.cph,
+  } : null;
+  return { hourlySlots, prevHour, curHour };
+}
+
 export function buildFishingOverlayViewModel(
   response: FishingStatsResponse | null,
   now: Date = new Date(),
@@ -545,10 +625,7 @@ export function buildFishingOverlayViewModel(
   const catchRatePct = calculateCatchRatePct(totalCatches, totalCasts, 1);
 
   const primary = pickPrimaryMode(dayDoc);
-  const primaryModeCph =
-    primary.durationSecs >= 30 && primary.catches > 0
-      ? Math.round((primary.catches / (primary.durationSecs / 3600)) * 10) / 10
-      : 0;
+  const primaryModeCph = calcCatchesPerHour(primary.catches, primary.durationSecs);
 
   // 鱼种明细与预估收益（按图鉴最高售价 × 0.8）
   const fishMap = dayDoc?.fish ?? {};
@@ -596,76 +673,7 @@ export function buildFishingOverlayViewModel(
   const radiantCount = Math.max(0, summary?.radiant_catches ?? 0);
   const normalCount = Math.max(0, totalCatches - goldCount - purpleCount);
 
-  // 分小时统计（游戏日 06:00 起，按服务器 UTC+8 划分）
-  const curHourNum = toServerDate(now.getTime()).getUTCHours();
-  const prevHourNum = (curHourNum + 23) % 24;
-  const hourlyMap = buildHourlyMapFromDay(dayDoc);
-  const hourlyFailureMap = buildHourlyFailureMapFromDay(dayDoc);
-
-  const hourlySlots: OverlayHourSlot[] = [];
-  for (const [hour, bucket] of hourlyMap.entries()) {
-    const { short, full } = formatHourRange(hour);
-    const cph =
-      bucket.active_secs >= 30 && bucket.catches > 0
-        ? Math.round((bucket.catches / (bucket.active_secs / 3600)) * 10) / 10
-        : 0;
-    hourlySlots.push({
-      hour,
-      hourKey: String(hour).padStart(2, '0'),
-      label: short,
-      rangeLabel: full,
-      catches: bucket.catches,
-      activeSecs: bucket.active_secs,
-      cph,
-      estimatedCph: cph,
-      failures: hourlyFailureMap.get(hour) ?? 0,
-      isCurrent: hour === curHourNum,
-    });
-  }
-  hourlySlots.sort((a, b) => gameDayHourOrder(a.hour) - gameDayHourOrder(b.hour));
-
-  // 为每个小时槽补齐平滑预估效率基线（累计滚动活跃折算速率，便于与单小时瞬时效率对比走势）
-  let cumulativeCatches = 0;
-  let cumulativeSecs = 0;
-  for (const slot of hourlySlots) {
-    cumulativeCatches += slot.catches;
-    cumulativeSecs += slot.activeSecs;
-    if (cumulativeSecs >= 30 && cumulativeCatches > 0) {
-      slot.estimatedCph =
-        Math.round((cumulativeCatches / (cumulativeSecs / 3600)) * 10) / 10;
-    } else {
-      slot.estimatedCph = slot.cph;
-    }
-  }
-
-  const prevBucket = hourlyMap.get(prevHourNum);
-  const prevHour: OverlayPrevHourSummary | null =
-    prevBucket && (prevBucket.catches > 0 || prevBucket.active_secs > 0)
-      ? {
-          rangeLabel: formatHourRange(prevHourNum).full,
-          catches: prevBucket.catches,
-          activeMins: Math.max(1, Math.round(prevBucket.active_secs / 60)),
-          cph:
-            prevBucket.active_secs >= 30 && prevBucket.catches > 0
-              ? Math.round((prevBucket.catches / (prevBucket.active_secs / 3600)) * 10) / 10
-              : 0,
-        }
-      : null;
-
-  const curBucket = hourlyMap.get(curHourNum);
-  const curElapsedMins = Math.max(1, Math.round((curBucket?.active_secs ?? 0) / 60));
-  const curHour: OverlayCurHourSummary | null =
-    curBucket && (curBucket.catches > 0 || curBucket.active_secs > 0)
-      ? {
-          rangeLabel: formatHourRange(curHourNum).full,
-          catches: curBucket.catches,
-          elapsedMins: curElapsedMins,
-          cph:
-            curBucket.active_secs >= 30 && curBucket.catches > 0
-              ? Math.round((curBucket.catches / (curBucket.active_secs / 3600)) * 10) / 10
-              : 0,
-        }
-      : null;
+  const { hourlySlots, prevHour, curHour } = hourlySummary(dayDoc, now, 'today');
 
   return {
     dayKey,
@@ -676,7 +684,7 @@ export function buildFishingOverlayViewModel(
     totalCasts,
     avgCastsPerSession,
     primaryMode: primary.mode,
-    primaryModeLabel: MODE_SHORT_LABELS[primary.mode],
+    primaryModeLabel: i18n.t(MODE_SHORT_KEYS[primary.mode]),
     primaryModeCatches: primary.catches,
     primaryModeDurationLabel: formatCompactDuration(primary.durationSecs),
     primaryModeCph,
@@ -699,5 +707,347 @@ export function buildFishingOverlayViewModel(
     speciesCount: species.length,
     species,
     lastCatch: resolveLastCatch(dayDoc),
+  };
+}
+
+function normalizeOverlayMode(raw?: string | null): FishingMode {
+  if (
+    raw === 'coastal' ||
+    raw === 'bazaar_bridge' ||
+    raw === 'inland_lake' ||
+    raw === 'spot' ||
+    raw === 'assist'
+  ) {
+    return raw;
+  }
+  return 'spot';
+}
+
+function normalizeSessionVersion(raw?: string | null): string | null {
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim();
+  if (cleaned.length >= 2 && (cleaned[0] === 'v' || cleaned[0] === 'V') && /\d/.test(cleaned[1])) {
+    cleaned = cleaned.slice(1);
+  }
+  cleaned = cleaned.slice(0, 32).trim();
+  return cleaned || null;
+}
+
+function formatSessionStartedLabel(startedAt: string, sessionDayKey: string, todayKey: string): string {
+  const ms = Date.parse(startedAt);
+  if (Number.isFinite(ms)) {
+    const dt = toServerDate(ms);
+    const hh = String(dt.getUTCHours()).padStart(2, '0');
+    const min = String(dt.getUTCMinutes()).padStart(2, '0');
+    if (sessionDayKey === todayKey) {
+      return `${hh}:${min}`;
+    }
+    const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(dt.getUTCDate()).padStart(2, '0');
+    return `${mm}-${dd} ${hh}:${min}`;
+  }
+  const match = startedAt.match(/(\d{2}:\d{2})/);
+  return match ? match[1] : sessionDayKey.slice(5);
+}
+
+interface PickedSession {
+  dayKey: string;
+  dayDoc: FishingDayDoc;
+  session: FishingSessionEntry;
+}
+
+function sessionTimestamp(session: FishingSessionEntry): number {
+  const raw = session.started_at || session.updated_at || session.ended_at || '';
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function pickLatestSessionForOverlay(
+  response: FishingStatsResponse | null,
+  todayKey: string,
+  runId?: string | null,
+): PickedSession | null {
+  const days = response?.stats?.days;
+  if (!days) return null;
+
+  // 1. Prefer an actively running session (today first, then any day).
+  const todayDoc = days[todayKey];
+  if (runId) {
+    const session = runSession(todayDoc?.sessions, runId);
+    return session ? { dayKey: todayKey, dayDoc: todayDoc, session } : null;
+  }
+  if (todayDoc?.sessions?.length) {
+    const runningToday = [...todayDoc.sessions].reverse().find((s) => s.status === 'running');
+    if (runningToday) {
+      return { dayKey: todayKey, dayDoc: todayDoc, session: runningToday };
+    }
+  }
+
+  let runningAny: PickedSession | null = null;
+  let latestToday: PickedSession | null = null;
+  let latestAny: PickedSession | null = null;
+
+  const sortedDayKeys = Object.keys(days).sort();
+  for (const dk of sortedDayKeys) {
+    const doc = days[dk];
+    const sessions = doc?.sessions ?? [];
+    for (const s of sessions) {
+      if ((s.casts ?? 0) <= 0 && (s.catches ?? 0) <= 0 && s.status !== 'running') {
+        continue;
+      }
+      const candidate: PickedSession = { dayKey: dk, dayDoc: doc, session: s };
+      if (s.status === 'running') {
+        if (!runningAny || sessionTimestamp(s) >= sessionTimestamp(runningAny.session)) {
+          runningAny = candidate;
+        }
+      }
+      if (dk === todayKey) {
+        if (!latestToday || sessionTimestamp(s) >= sessionTimestamp(latestToday.session)) {
+          latestToday = candidate;
+        }
+      }
+      if (!latestAny || sessionTimestamp(s) >= sessionTimestamp(latestAny.session)) {
+        latestAny = candidate;
+      }
+    }
+  }
+
+  return runningAny ?? latestToday ?? latestAny;
+}
+
+function computeDeltaVsHistoricalAvg(
+  response: FishingStatsResponse | null,
+  target: PickedSession,
+  targetCph: number,
+): number | null {
+  if (targetCph <= 0 || !response?.stats?.days) return null;
+  const targetMode = normalizeOverlayMode(target.session.mode);
+
+  let sameModeCatches = 0;
+  let sameModeSecs = 0;
+  let allOtherCatches = 0;
+  let allOtherSecs = 0;
+
+  for (const [dk, doc] of Object.entries(response.stats.days)) {
+    for (const s of doc?.sessions ?? []) {
+      if (
+        dk === target.dayKey &&
+        s.session_id === target.session.session_id &&
+        s.started_at === target.session.started_at
+      ) {
+        continue;
+      }
+      const dur = Math.max(0, s.duration_secs ?? 0);
+      const catches = Math.max(0, s.catches ?? 0);
+      if (dur < 30 || catches <= 0) continue;
+      allOtherCatches += catches;
+      allOtherSecs += dur;
+      if (normalizeOverlayMode(s.mode) === targetMode) {
+        sameModeCatches += catches;
+        sameModeSecs += dur;
+      }
+    }
+  }
+
+  const baseCatches = sameModeSecs >= 30 ? sameModeCatches : allOtherCatches;
+  const baseSecs = sameModeSecs >= 30 ? sameModeSecs : allOtherSecs;
+  if (baseSecs < 30 || baseCatches <= 0) return null;
+  const baseCph = baseCatches / (baseSecs / 3600);
+  if (baseCph <= 0) return null;
+  return Math.round(((targetCph - baseCph) / baseCph) * 1000) / 10;
+}
+
+// Match the dashboard KPI (best of direct sale and cooking), including star
+// weights and retained radiant fish. Classic HUD keeps its explicit 0.8 formula.
+function islandProfit(
+  doc: FishingSessionEntry | FishingDayDoc | undefined,
+  species: OverlaySpeciesItem[],
+  fishRarity = doc?.fish_rarity,
+) {
+  const estimate = estimateFishingProfit({
+    fish: doc?.fish, fishRarity, radiantFish: doc?.radiant_fish,
+  }, loadFishingProfitSettings());
+  const rows = new Map(estimate.rows.map(row => [row.name, row]));
+  for (const item of species) {
+    const row = rows.get(item.name);
+    item.hasPrice = !!row;
+    item.estimatedRevenue = row ? Math.round(row.directWeighted + row.soupNetGain) : null;
+    if (row) item.radiantRevenue = row.billableCount === row.count ? row.radiantCount * row.unitMax : 0;
+  }
+  return {
+    estimatedRevenue: Math.round(Math.max(estimate.directWeighted, estimate.soupStrategyWeighted)),
+    hasAnyPricedFish: estimate.pricedCount > 0,
+  };
+}
+
+/**
+ * 构建支持「单次自动化钓鱼 (`session`)」与「今日汇总 (`today`)」双维度的悬浮窗视图模型。
+ * 原有 `buildFishingOverlayViewModel` 保持不变，供经典悬浮窗继续使用。
+ */
+export function buildFishingOverlayViewModelForScope(
+  response: FishingStatsResponse | null,
+  scope: FishingOverlayDataScope,
+  now: Date = new Date(),
+  runId?: string | null,
+): FishingOverlayViewModel {
+  const todayKey = petitServerDayKey(now.getTime());
+  const picked = pickLatestSessionForOverlay(response, todayKey, runId);
+
+  if (scope === 'today') {
+    const todayVm = buildFishingOverlayViewModel(response, now);
+    Object.assign(todayVm, islandProfit(response?.stats.days[todayKey], todayVm.species));
+    todayVm.avgRevenuePerFish = todayVm.totalCatches > 0
+      ? Math.round(todayVm.estimatedRevenue / todayVm.totalCatches * 10) / 10 : 0;
+    if (!picked) {
+      return { ...todayVm, dataScope: 'today', activeSession: null };
+    }
+    const mode = normalizeOverlayMode(picked.session.mode);
+    const dur = Math.max(0, picked.session.duration_secs ?? 0);
+    const sessionCph = calcCatchesPerHour(picked.session.catches ?? 0, dur);
+    return {
+      ...todayVm,
+      dataScope: 'today',
+      activeSession: {
+        sessionId: picked.session.session_id,
+        revision: picked.session.revision,
+        dayKey: picked.dayKey,
+        mode,
+        modeLabel: i18n.t(MODE_SHORT_KEYS[mode]),
+        status: picked.session.status,
+        isRunning: picked.session.status === 'running',
+        startedAtLabel: formatSessionStartedLabel(picked.session.started_at, picked.dayKey, todayKey),
+        durationSecs: dur,
+        durationLabel: formatCompactDuration(dur),
+        appVersion: normalizeSessionVersion(picked.session.app_version),
+        deltaVsAvgPct: computeDeltaVsHistoricalAvg(response, picked, sessionCph),
+        isToday: picked.dayKey === todayKey,
+      },
+    };
+  }
+
+  if (!picked) {
+    const empty = buildFishingOverlayViewModel(null, now);
+    return {
+      ...empty,
+      dayKey: todayKey,
+      dateBadge: formatDateBadge(todayKey),
+      dataScope: 'session',
+      activeSession: null,
+    };
+  }
+
+  const { session, dayDoc, dayKey } = picked;
+  const mode = normalizeOverlayMode(session.mode);
+  const totalCatches = Math.max(0, session.catches ?? 0);
+  const totalCasts = Math.max(0, session.casts ?? 0);
+  const escaped = Math.max(0, session.escaped ?? 0);
+  const timeouts = Math.max(0, session.timeouts ?? 0);
+  const durationSecs = Math.max(0, session.duration_secs ?? 0);
+  const catchRatePct = calculateCatchRatePct(totalCatches, totalCasts, 1);
+  const primaryModeCph = calcCatchesPerHour(totalCatches, durationSecs);
+
+  const fishMap = session.fish ?? {};
+  const fishRarityMap = { ...(dayDoc.fish_rarity ?? {}), ...(session.fish_rarity ?? {}) };
+  const radiantMap = session.radiant_fish ?? {};
+
+  const species: OverlaySpeciesItem[] = [];
+  let namedGold = 0;
+  let namedPurple = 0;
+
+  for (const [name, count] of Object.entries(fishMap)) {
+    if (!count || count <= 0) continue;
+    const rarity = getFishRarity(name, fishRarityMap[name]);
+    if (rarity === 'gold') namedGold += count;
+    else if (rarity === 'purple') namedPurple += count;
+    species.push({
+      name, count, rarity, radiantCount: Math.max(0, radiantMap[name] ?? 0),
+      estimatedRevenue: null, hasPrice: false,
+    });
+  }
+  const { estimatedRevenue, hasAnyPricedFish } = islandProfit(session, species, fishRarityMap);
+
+  species.sort((a, b) => {
+    const rDiff = raritySortRank(a.rarity) - raritySortRank(b.rarity);
+    if (rDiff !== 0) return rDiff;
+    if (b.count !== a.count) return b.count - a.count;
+    return (b.estimatedRevenue ?? 0) - (a.estimatedRevenue ?? 0);
+  });
+
+  const avgRevenuePerFish =
+    totalCatches > 0 && hasAnyPricedFish
+      ? Math.round((estimatedRevenue / totalCatches) * 10) / 10
+      : 0;
+
+  const goldCount = Math.max(namedGold, Math.max(0, session.gold_rarity_catches ?? 0));
+  const purpleCount = Math.max(namedPurple, Math.max(0, session.purple_catches ?? 0));
+  const radiantFromMap = Object.values(radiantMap).reduce((sum, n) => sum + Math.max(0, n || 0), 0);
+  const radiantCount = Math.max(radiantFromMap, Math.max(0, session.radiant_catches ?? 0));
+  const normalCount = Math.max(0, totalCatches - goldCount - purpleCount);
+
+  const syntheticSessionDay: FishingDayDoc = {
+    sessions: [session],
+    hourly: session.hourly,
+    last_catch: session.last_catch,
+    fish: session.fish,
+    fish_rarity: fishRarityMap,
+    radiant_fish: session.radiant_fish,
+  };
+
+  const { hourlySlots, prevHour, curHour } = hourlySummary(
+    syntheticSessionDay, now, dayKey === todayKey ? 'session' : 'past',
+  );
+
+  const startedAtLabel = formatSessionStartedLabel(session.started_at, dayKey, todayKey);
+  const durationLabel = formatCompactDuration(durationSecs);
+  const appVersion = normalizeSessionVersion(session.app_version);
+
+  return {
+    dayKey,
+    dateBadge: `${i18n.t(MODE_SHORT_KEYS[mode])} · ${startedAtLabel}`,
+    isLiveSession: session.status === 'running',
+    sessionsCount: 1,
+    totalCatches,
+    totalCasts,
+    avgCastsPerSession: totalCasts,
+    primaryMode: mode,
+    primaryModeLabel: i18n.t(MODE_SHORT_KEYS[mode]),
+    primaryModeCatches: totalCatches,
+    primaryModeDurationLabel: durationLabel,
+    primaryModeCph,
+    catchRatePct,
+    escaped,
+    timeouts,
+    estimatedRevenue,
+    avgRevenuePerFish,
+    hasAnyPricedFish,
+    prevHour,
+    curHour,
+    hourlySlots,
+    rarityCounts: {
+      gold: goldCount,
+      purple: purpleCount,
+      radiant: radiantCount,
+      normal: normalCount,
+      total: totalCatches,
+    },
+    speciesCount: species.length,
+    species,
+    lastCatch: resolveLastCatch(syntheticSessionDay),
+    dataScope: 'session',
+    activeSession: {
+      sessionId: session.session_id,
+      revision: session.revision,
+      dayKey,
+      mode,
+      modeLabel: i18n.t(MODE_SHORT_KEYS[mode]),
+      status: session.status,
+      isRunning: session.status === 'running',
+      startedAtLabel,
+      durationSecs,
+      durationLabel,
+      appVersion,
+      deltaVsAvgPct: computeDeltaVsHistoricalAvg(response, picked, primaryModeCph),
+      isToday: dayKey === todayKey,
+    },
   };
 }

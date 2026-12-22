@@ -1,7 +1,7 @@
 # MaaPetit Rust workspace
 
 桌面入口 `mxu` 和无头入口 `maapetit-daemon` 负责组装服务。两者都可以启动
-`maapetit-web`，退出时先关闭监听，再清理自动化实例、鼠标守护和遥测。
+`maapetit-web`，退出时先关闭监听，再清理自动化实例与鼠标守护。
 Tauri 的参数名与事件名由桌面入口维护，HTTP 和 WebSocket 的协议由 Web 层维护。
 
 参见[桌面和浏览器的业务能力与调用清单](HOST_API.md)。
@@ -24,7 +24,6 @@ Tauri 的参数名与事件名由桌面入口维护，HTTP 和 WebSocket 的协�
 | credentials | 各操作系统的原生凭据库 |
 | account | 账号状态、钓鱼与收获记录、兑换码目录和状态汇总 |
 | aggregator | 聚合查询、写入、图标、请求合并和缓存 |
-| telemetry | Sentry、运行诊断、截图脱敏、证据归档与上传 |
 | notification | 宿主通知渠道、QQ 绑定与投递结果 |
 | routes | 桌面路线编辑器的内置与用户路线文件 |
 | update | 官方发布查询、下载校验、解压与补丁安装 |

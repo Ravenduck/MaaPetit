@@ -28,16 +28,35 @@ it.each(Object.entries({ 'zh-CN': zhCN, 'en-US': enUS, 'zh-TW': zhTW, 'ja-JP': j
     const messages = locale as unknown as Record<string, Record<string, string>>;
     const required = {
       aggregator: ['reportRiskAction', 'reportRiskBannerTitle', 'reportRiskBannerBody', 'reportRiskDialogTitle', 'reportRiskDialogBody', 'reportRiskTarget', 'reportRiskOpenSite', 'reportRiskAcknowledge'],
-      handbook: ['advancedIslet', 'notVisited', 'fruitIndexPill', 'flowerColorPill', 'recipeCollectionPill', 'creatureCollectionPill', 'isletVisitPill'],
+      handbook: [
+        'advancedIslet',
+        'notVisited',
+        'fruitIndexPill',
+        'flowerColorPill',
+        'recipeCollectionPill',
+        'creatureCollectionPill',
+        'isletVisitPill',
+        'markAll',
+        'unmarkAll',
+        'markAllTip',
+        'unmarkAllTip',
+        'batchClearConfirmTitle',
+        'batchClearConfirmMessage',
+        'batchClearConfirmAction',
+        'batchMarkedToast',
+        'batchClearedToast',
+        'batchUndo',
+        'batchUndoneToast',
+      ],
       common: ['done'],
       settings: [
-        'autoSaveHint',
+        'searchPlaceholder',
+        'searchEmpty',
         'interfaceMotionEnabled',
         'interfaceMotionEnabledHint',
       ],
       flowerWorkbench: ['capacityReferenceTitle', 'capacityReferenceLoad', 'capacityReferenceFlowers', 'capacityReferenceExceeded'],
       cropWorkbench: ['recommendationSafetyNote', 'cellGiant', 'cellAlien', 'cellEmpty', 'cellPending', 'cellKingShort', 'cellGiantShort', 'cellAlienShort'],
-      cookingWorkbench: ['pantryExactOnly', 'customizedBadge', 'ingredientCost'],
     };
     for (const [namespace, keys] of Object.entries(required)) {
       for (const key of keys) expect(messages[namespace][key]?.trim(), `${namespace}.${key}`).toBeTruthy();

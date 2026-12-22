@@ -49,6 +49,7 @@ export async function runWorkbenchTask({
   poll?: () => Promise<void>;
 }) {
   let release: (() => void) | undefined;
+  let stopKeepAlive: (() => void) | undefined;
   let created = false;
   let runId: string | undefined;
   let cleanup: RunCleanup = 'preparationFailed';
@@ -94,31 +95,42 @@ export async function runWorkbenchTask({
     });
     if (!connection) throw new Error('请先打开游戏。');
     runId = await maaService.beginManual(instanceId);
+    stopKeepAlive = maaService.keepPreparationAlive?.(instanceId, runId);
     const ctrlId = await maaService.connectController(instanceId, connection.config, runId);
     state.registerCtrlIdName(instanceId, ctrlId, connection.deviceName, connection.targetType);
     if (await waitForCtrlResult(ctrlId) !== 'succeeded') throw new Error('连接游戏窗口失败。');
     await syncDisplayProfile(instanceId);
     check();
-    const resources = await maaService.loadResource(instanceId, computeResourcePaths(resource, controller, state.basePath), runId);
+    // Re-read store after init() and syncDisplayProfile() so updated display profile
+    // globalOptionValues and maaVersion are never lost to an earlier snapshot.
+    const latest = useAppStore.getState();
+    const resources = await maaService.loadResource(
+      instanceId,
+      computeResourcePaths(resource, controller, latest.basePath),
+      runId,
+    );
     const loaded = await Promise.all(resources.map((value) => waitForResResult(value, 60000)));
     if (!resources.length || loaded.some((result) => result !== 'succeeded')) throw new Error(`${label}资源加载失败。`);
     check();
     const task: SelectedTask = { id: instanceId, taskName, enabled: true, expanded: false, optionValues: {} };
     const definition = { ...pi, task: [...pi.task, { name: taskName, label, entry }] };
-    const override = JSON.parse(generateTaskPipelineOverride(task, definition, controller.name, resource.name, state.globalOptionValues) || '[]');
+    const override = JSON.parse(generateTaskPipelineOverride(task, definition, controller.name, resource.name, latest.globalOptionValues) || '[]');
     const envs = buildPiEnvVars({ projectInterface: pi, controllerName: controller.name, resourceName: resource.name,
-      language: state.language, maaVersion: state.maaVersion,
-      translations: state.interfaceTranslations[getInterfaceLangKey(state.language)] });
-    state.registerEntryTaskName(entry, label);
-    const ids = await maaService.startTasks(instanceId, [{ entry, selected_task_id: instanceId,
+      language: latest.language, maaVersion: latest.maaVersion,
+      translations: latest.interfaceTranslations[getInterfaceLangKey(latest.language)] });
+    latest.registerEntryTaskName(entry, label);
+    const ids = await maaService.startTasks(instanceId, [{ entry, task_name: taskName, selected_task_id: instanceId,
       pipeline_override: JSON.stringify([...override, { [entry]: { custom_action_param: params } }]) }],
-    normalizeAgentConfigs(pi.agent), state.basePath, state.tcpCompatMode, envs, undefined, runId, undefined,
-    allowWeb && !isTauri() && activeInstance && entry === 'MaaPetit_AlbumSync'
+    normalizeAgentConfigs(pi.agent), latest.basePath, latest.tcpCompatMode, envs, undefined, runId, undefined,
+    allowWeb && !isTauri() && activeInstance && entry === 'MaaPetit_AlbumScanNext'
       ? { source_id: activeInstance.id, album: params }
       : undefined);
+    stopKeepAlive?.();
+    stopKeepAlive = undefined;
     cleanup = 'stop';
-    ids.forEach((value) => state.registerTaskIdName(value, label));
+    ids.forEach((value) => latest.registerTaskIdName(value, label));
     if (ids.length !== 1) throw new Error(`${label}提交失败。`);
+    check();
     onStarted?.();
     if (poll) timer = window.setInterval(() => void poll(), pollIntervalMs);
     const outcome = await waitForTaskResult(ids[0], { signal });
@@ -133,15 +145,23 @@ export async function runWorkbenchTask({
     if (!signal.aborted) toast.error(message);
   } finally {
     window.clearInterval(timer);
+    stopKeepAlive?.();
+    let stopped = !runId;
     try {
-      if (runId && !await stopInstanceTasks(instanceId, runId,
-        cleanup === 'preparationFailed' && signal.aborted ? 'preparationCancelled' : cleanup)) toast.error(`${label}尚未停止，请稍后再试。`);
-      if (created) await maaService.destroyInstance(instanceId);
+      if (runId) {
+        stopped = await stopInstanceTasks(
+          instanceId,
+          runId,
+          cleanup === 'preparationFailed' && signal.aborted ? 'preparationCancelled' : cleanup,
+        );
+        if (!stopped) toast.error(`${label}尚未停止，请稍后再试。`);
+      }
+      if (created && stopped) await maaService.destroyInstance(instanceId);
     } catch (error) {
       toast.error(String(error instanceof Error ? error.message : error));
     }
     release?.();
-    if (runId && isTauri()) await focusWindow().catch(() => {});
+    if (runId && stopped && isTauri()) await focusWindow().catch(() => {});
     await poll?.();
   }
 }

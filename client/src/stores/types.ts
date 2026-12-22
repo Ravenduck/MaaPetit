@@ -1,3 +1,4 @@
+import type { ChannelDeliveryResult } from '@/notifications/delivery';
 import type {
   ProjectInterface,
   Instance,
@@ -10,6 +11,8 @@ import type {
   WindowSize,
   WindowPosition,
   UpdateChannel,
+  AggregatorSource,
+  GameServer,
   MirrorChyanSettings,
   ProxySettings,
   RecentlyClosedInstance,
@@ -68,13 +71,17 @@ export const PAGE_VIEWS = [
   'settings',
   'statistics',
   'aggregator',
+  'tileArt',
   'crop',
   'flower',
   'cooking',
   'neighbor',
   'creature',
+  'furniture',
+  'clothing',
   'starsea',
   'assist',
+  'minigames',
   'album',
 ] as const;
 
@@ -166,28 +173,16 @@ export interface GlobalHotkeyError {
   message: string;
 }
 
-export type DeliveryStatus = 'accepted' | 'failed' | 'partial' | 'unknown' | 'not_attempted';
-export type DeliveryPhase = 'validation' | 'token' | 'connect' | 'send' | 'response' | 'finished';
-export type SegmentState = 'not_started' | 'in_flight' | 'accepted' | 'rejected' | 'unknown';
+export type { ChannelDeliveryResult, DeliveryStatus, DeliveryPhase, SegmentState } from '@/notifications/delivery';
 export type DeliverySource = 'run' | 'test' | 'radiant';
-
-export interface ChannelDeliveryResult {
-  id: string;
-  type: string;
-  success: boolean;
-  error: string | null;
-  status: DeliveryStatus;
-  phase: DeliveryPhase | null;
-  acceptedSegments: number;
-  totalSegments: number | null;
-  currentSegment: { index: number | null; state: SegmentState };
-  safeErrorCode: string | null;
-}
 
 export interface DeliveryHistory {
   generation: number;
-  pendingTests: ReadonlyMap<string, number>;
-  channels: Record<string, { generation: number; source: DeliverySource; result: ChannelDeliveryResult | null }>;
+  manual: ReadonlyMap<string, {
+    generation: number;
+    started: number;
+    result: ChannelDeliveryResult | null;
+  }>;
   latest: { at: number; source: DeliverySource; results: ChannelDeliveryResult[] } | null;
 }
 
@@ -210,11 +205,18 @@ export interface AppState {
   language: Language;
   backgroundImage?: string;
   backgroundOpacity: number;
+  winterSnowEnabled: boolean;
+  backgroundBlur: number;
   /** 删除等危险操作是否需要二次确认 */
   confirmBeforeDelete: boolean;
   /** 界面轻动效；系统的减少动态效果设置始终优先 */
   interfaceMotionEnabled: boolean;
   setInterfaceMotionEnabled: (enabled: boolean) => void;
+  /** 社区市场（聚合站）数据源 */
+  aggregatorSource: AggregatorSource;
+  setAggregatorSource: (source: AggregatorSource) => void;
+  gameServer: GameServer | undefined;
+  setGameServer: (server: GameServer) => void;
   /** 每个实例最多保留的日志条数（超出自动丢弃最旧的） */
   maxLogsPerInstance: number;
   autoClearLogsOnLaunch: boolean;
@@ -227,7 +229,8 @@ export interface AppState {
   setAccentColor: (accent: AccentColor) => void;
   setLanguage: (lang: Language) => void;
   setBackgroundImage: (path?: string) => void;
-  setBackgroundOpacity: (opacity: number) => void;
+  setBackgroundEffects: (opacity: number, blur: number) => void;
+  setWinterSnowEnabled: (enabled: boolean) => void;
   setConfirmBeforeDelete: (enabled: boolean) => void;
   setMaxLogsPerInstance: (value: number) => void;
   setAutoClearLogsOnLaunch: (enabled: boolean) => void;
@@ -523,7 +526,8 @@ export interface AppState {
   explorationEnabled: boolean;
   setExplorationEnabledPreference: (enabled: boolean) => void;
   explorationSettings: import('@/types/exploration').ExplorationSettings;
-  setExplorationFeature: (key: import('@/types/exploration').ExplorationFeature, enabled: boolean) => void;
+  setExplorationFeature: (key: import('@/types/exploration').ExplorationFeature | 'starOrderMuted', enabled: boolean) => void;
+  setStarOrderOptions: (value: import('@/types/exploration').StarOrderOptions) => void;
   setTcpCompatMode: (enabled: boolean) => void;
 
   /** Web 服务器是否启用（默认 true，重启生效） */
@@ -596,6 +600,13 @@ export interface AppState {
   // 首次设置与运行前检查
   setupVersion: number;
   setSetupVersion: (version: number) => void;
+  consentRecord: import('@/types/config').ConsentRecord | undefined;
+  setConsentRecord: (record: import('@/types/config').ConsentRecord) => void;
+  acknowledgedAnnouncements: Record<string, import('@/types/announcement').AnnouncementAckRecord>;
+  acknowledgeAnnouncement: (
+    id: string,
+    record: import('@/types/announcement').AnnouncementAckRecord,
+  ) => void;
   preflightAcks: string[];
   acknowledgePreflight: (id: string) => void;
 
@@ -607,7 +618,7 @@ export interface AppState {
   removeExternalNotificationConfig: (id: string, index?: number) => void;
   /** 最近一次发送结果（内存态，不落盘） */
   notificationDeliveryHistory: DeliveryHistory;
-  beginNotificationDispatch: (ids: string[], source: DeliverySource) => number;
+  beginNotificationDispatch: (targets: readonly Pick<ChannelDeliveryResult, 'id' | 'type'>[], source: DeliverySource) => number;
   finishNotificationDispatch: (generation: number, results: ChannelDeliveryResult[], source: DeliverySource) => void;
 
   /** 前置动作轮询设备就绪后、连接前的额外延迟秒数（默认 5，仅通过编辑 mxu.json 修改） */

@@ -12,7 +12,7 @@
  * - 焕彩个体：默认「保留不计变现」，可选按 3 星价直卖（均不入锅）。
  */
 
-import i18n from '@/i18n';
+import i18n, { uiLanguage } from '@/i18n';
 import { getFishRarity, normalizeFishLookupName, type FishRarity } from './fishRarity';
 import { MATERIAL_PRICES, type MaterialPriceEntry } from './materialPrices';
 
@@ -155,6 +155,7 @@ export interface FishValuationRow {
   count: number;
   radiantCount: number;
   billableCount: number;
+  soupNetGain: number;
   soupEligible: boolean;
   unitWeighted: number;
   unitMin: number;
@@ -280,7 +281,7 @@ export function calcCoinsPerHour(coins: number, durationSecs: number): number {
 }
 
 export function formatDough(amount: number): string {
-  return Math.round(amount).toLocaleString(i18n.language || 'zh-CN');
+  return Math.round(amount).toLocaleString(uiLanguage());
 }
 
 export function formatUnitDough(amount: number): string {
@@ -317,6 +318,7 @@ export function estimateFishingProfit(
   const rows: FishValuationRow[] = [];
 
   interface CookableGroup {
+    rowIndex: number;
     rarity: FishRarity;
     count: number;
     unitWeighted: number;
@@ -374,6 +376,7 @@ export function estimateFishingProfit(
 
     if (canCookRegular) {
       cookableGroups.push({
+        rowIndex: rows.length,
         rarity: info.rarity,
         count: regularQty,
         unitWeighted,
@@ -389,6 +392,7 @@ export function estimateFishingProfit(
       count: qty,
       radiantCount: radiantQty,
       billableCount,
+      soupNetGain: 0,
       soupEligible: info.soupEligible,
       unitWeighted,
       unitMin,
@@ -422,7 +426,8 @@ export function estimateFishingProfit(
       cookedBaseWeighted += baseW;
       cookedBaseMin += used * group.unitMin;
       cookedBaseMax += used * group.unitMax;
-      byRarity[group.rarity].soupTotalWeighted += baseW * (soupMultiplier - 1);
+      rows[group.rowIndex].soupNetGain = baseW * (soupMultiplier - 1);
+      byRarity[group.rarity].soupTotalWeighted += rows[group.rowIndex].soupNetGain;
     }
   }
 
@@ -433,7 +438,7 @@ export function estimateFishingProfit(
   const soupStrategyMax = directMax + cookedBaseMax * (soupMultiplier - 1);
   const directSoldFishCount = Math.max(0, pricedCount - cookedFishCount);
 
-  rows.sort((a, b) => b.directWeighted - a.directWeighted || b.count - a.count || a.name.localeCompare(b.name, 'zh-CN'));
+  rows.sort((a, b) => b.directWeighted - a.directWeighted || b.count - a.count || a.name.localeCompare(b.name, uiLanguage()));
 
   const durationSecs = input.durationSecs ?? 0;
 
@@ -507,6 +512,7 @@ export function loadFishingProfitSettings(): FishingProfitSettings {
 export function saveFishingProfitSettings(settings: FishingProfitSettings): void {
   try {
     localStorage.setItem(FISHING_PROFIT_STORAGE_KEY, JSON.stringify(settings));
+    window.dispatchEvent(new Event(FISHING_PROFIT_STORAGE_KEY));
   } catch {
     // Ignore unavailable storage (private mode / quota exceeded)
   }

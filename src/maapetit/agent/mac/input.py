@@ -148,9 +148,15 @@ class MacForegroundInput(ForegroundInput):
                          hold_alt=False, ref_size=(1280, 720)):
         self.check()
         x, y = self._point(x, y, ref_size)
-        if hold_alt and not self.controller.post_key_down(18).succeeded:
-            return False
+        cursor_vk = None
+        if hold_alt:
+            binding = self.bindings.get("cursor")
+            cursor_vk = self._mac.cursor_modifier(binding.code if binding.kind != "mouse" else 0x12)
+            if not self.controller.post_key_down(cursor_vk).succeeded:
+                return False
         try:
+            if cursor_vk is not None:
+                (pause or self.wait)(.08)
             if not self.controller.post_touch_down(x, y).succeeded:
                 return False
             try:
@@ -159,8 +165,8 @@ class MacForegroundInput(ForegroundInput):
             finally:
                 self.release_mouse(0)
         finally:
-            if hold_alt:
-                self.release_key(18)
+            if cursor_vk is not None:
+                self.release_key(cursor_vk)
 
     def swipe_window_pos(self, begin, end, duration_ms=160, *, end_hold_ms=0, ref_size=(1280, 720)):
         self.check()
@@ -168,14 +174,16 @@ class MacForegroundInput(ForegroundInput):
         begin = self._point(*begin, ref_size)
         end = self._point(*end, ref_size)
         return swipe_controller(self.controller, begin, end, duration_ms=duration_ms,
-                                end_hold_ms=end_hold_ms, stopped=self.stopped,
-                                ready=self.foreground, release_fallback=self.release_mouse)
+                                end_hold_ms=end_hold_ms, frame_size=self._mac.frame_size,
+                                stopped=self.stopped, ready=self.foreground,
+                                release_fallback=self.release_mouse)
 
     def scroll_window_pos(self, x, y, dx, dy, *, steps=1, step_interval=.025, ref_size=(1280, 720)):
         self.check()
         x, y = self._point(x, y, ref_size)
         return scroll_controller(self.controller, x, y, dx, dy, steps=steps,
-                                 step_interval=step_interval, stopped=self.stopped, ready=self.foreground)
+                                 step_interval=step_interval, frame_size=self._mac.frame_size,
+                                 stopped=self.stopped, ready=self.foreground)
 
     def bg_left_down(self) -> bool:
         return False

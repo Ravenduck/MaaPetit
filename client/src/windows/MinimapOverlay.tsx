@@ -1,9 +1,12 @@
+import { Slider } from '@/components/ui/Slider';
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 /** Tauri v2 独立透明置顶悬浮小地图子窗口（运行态鼠标穿透 / 编辑态点选排除与矩形框选）。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { invoke } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { subscribeDevicePixelRatioChange } from '@/utils/overlaySizing';
 import { AppWindow, Camera, Compass, Eye, Layers, Lock, Maximize2, MousePointerClick, Navigation, Shield, SquareDashed, SquareX, Trash2, X } from 'lucide-react';
 import { pickTreeAtScreen, renderMinimapCanvas, screenToWorld } from './minimapCanvas';
 import { formatMinimapPoseDisplay } from './minimapPoseFormat';
@@ -75,6 +78,7 @@ export const MinimapOverlay: React.FC = () => {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const requestDrawRef = useRef<(() => void) | null>(null);
   const vpRef = useRef<ViewportTransform>({ scale: 1, offsetX: 0, offsetY: 0, worldW: 1, worldH: 1 });
   const imgCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const [panoImg, setPanoImg] = useState<HTMLImageElement | null>(null);
@@ -270,9 +274,13 @@ export const MinimapOverlay: React.FC = () => {
       }, 300);
     };
 
-    void Promise.all([win.onMoved(scheduleSave), win.onResized(scheduleSave)]).then(([u1, u2]) => {
-      if (alive) unsubs.push(u1, u2);
-      else { u1(); u2(); }
+    void Promise.all([
+      win.onMoved(scheduleSave),
+      win.onResized(scheduleSave),
+      win.onScaleChanged(() => requestDrawRef.current?.()),
+    ]).then((listeners) => {
+      if (alive) unsubs.push(...listeners);
+      else listeners.forEach((unsubscribe) => unsubscribe());
     });
     return () => {
       alive = false;
@@ -370,10 +378,19 @@ export const MinimapOverlay: React.FC = () => {
     return () => { alive = false; };
   }, [activeIslandId, snapshot?.overrides_revision, panoReloadTick]);
 
-  // 动画循环：对玩家位姿做指数平滑插值并按 DPR 重绘 Canvas。
+  // 空闲预览只在数据或尺寸变化时绘制；任务中的位姿插值和点选目标的脉冲仍需逐帧刷新。
   useEffect(() => {
-    let rafId = 0;
+    let rafId: number | null = null;
+    const cancel = () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = null;
+    };
+    const requestDraw = () => {
+      if (document.hidden) return cancel();
+      if (rafId === null) rafId = window.requestAnimationFrame(draw);
+    };
     const draw = (ts: number) => {
+      rafId = null;
       const canvas = canvasRef.current;
       const box = containerRef.current;
       if (canvas && box) {
@@ -434,11 +451,40 @@ export const MinimapOverlay: React.FC = () => {
           });
         }
       }
-      rafId = window.requestAnimationFrame(draw);
+      if (snapshot?.active || pendingTarget) requestDraw();
     };
-    rafId = window.requestAnimationFrame(draw);
-    return () => window.cancelAnimationFrame(rafId);
+    requestDrawRef.current = requestDraw;
+    requestDraw();
+    return () => {
+      requestDrawRef.current = null;
+      cancel();
+    };
   }, [panoImg, snapshot, activeIslandId, activeIslandMeta, viewMode, zoom, trees, overrides, draftRect, pendingTarget]);
+
+  // 工具栏显隐也会改变画布的可用高度；避免在每次任务快照到达时重绑监听。
+  useEffect(() => {
+    const box = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!box || !canvas) return;
+    const redraw = () => requestDrawRef.current?.();
+    const observer = new ResizeObserver(redraw);
+    observer.observe(box);
+    const unsubscribeDpr = subscribeDevicePixelRatioChange(
+      () => window.devicePixelRatio,
+      typeof window.matchMedia === 'function' ? (query) => window.matchMedia(query) : undefined,
+      redraw,
+    );
+    canvas.addEventListener('contextrestored', redraw);
+    window.addEventListener('resize', redraw);
+    document.addEventListener('visibilitychange', redraw);
+    return () => {
+      observer.disconnect();
+      unsubscribeDpr();
+      canvas.removeEventListener('contextrestored', redraw);
+      window.removeEventListener('resize', redraw);
+      document.removeEventListener('visibilitychange', redraw);
+    };
+  }, []);
 
   const applyOverridesPatch = useCallback(
     async (patch: MinimapOverridesPatch) => {
@@ -636,7 +682,7 @@ export const MinimapOverlay: React.FC = () => {
             <button
               onClick={() => void invoke('set_minimap_edit_mode', { editing: false })}
               className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-semibold hover:bg-amber-400"
-              title={t('minimap.lockDone')}
+              data-mp-tooltip={t('minimap.lockDone')}
             >
               <Lock className="w-3 h-3" />
               <span>{t('minimap.lockDone')}</span>
@@ -645,49 +691,49 @@ export const MinimapOverlay: React.FC = () => {
           <button
             onClick={toggleViewMode}
             className="p-1 rounded bg-slate-800 hover:bg-slate-700"
-            title={viewMode === 'follow' ? t('minimap.viewOverview') : t('minimap.viewFollow')}
+            data-mp-tooltip="" aria-label={viewMode === 'follow' ? t('minimap.viewOverview') : t('minimap.viewFollow')}
           >
             {viewMode === 'follow' ? <Maximize2 className="w-3 h-3" /> : <Compass className="w-3 h-3" />}
           </button>
           <button
             onClick={() => setTool('navigate')}
             className={`p-1 rounded ${tool === 'navigate' ? 'bg-cyan-400 text-slate-950' : 'bg-slate-800 hover:bg-slate-700'}`}
-            title={t('minimap.toolNavigate')}
+            data-mp-tooltip="" aria-label={t('minimap.toolNavigate')}
           >
             <Navigation className="w-3 h-3" />
           </button>
           <button
             onClick={() => setTool('toggle')}
             className={`p-1 rounded ${tool === 'toggle' ? 'bg-sky-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700'}`}
-            title={t('minimap.toolToggle')}
+            data-mp-tooltip="" aria-label={t('minimap.toolToggle')}
           >
             <MousePointerClick className="w-3 h-3" />
           </button>
           <button
             onClick={() => setTool('include_rect')}
             className={`p-1 rounded ${tool === 'include_rect' ? 'bg-emerald-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700'}`}
-            title={t('minimap.toolIncludeRect')}
+            data-mp-tooltip="" aria-label={t('minimap.toolIncludeRect')}
           >
             <SquareDashed className="w-3 h-3" />
           </button>
           <button
             onClick={() => setTool('exclude_rect')}
             className={`p-1 rounded ${tool === 'exclude_rect' ? 'bg-rose-500 text-slate-950' : 'bg-slate-800 hover:bg-slate-700'}`}
-            title={t('minimap.toolExcludeRect')}
+            data-mp-tooltip="" aria-label={t('minimap.toolExcludeRect')}
           >
             <SquareX className="w-3 h-3" />
           </button>
           <button
             onClick={() => void applyOverridesPatch({ include_rects: [], exclude_rects: [] })}
             className="p-1 rounded bg-slate-800 hover:bg-rose-600"
-            title={t('minimap.clearRects')}
+            data-mp-tooltip="" aria-label={t('minimap.clearRects')}
           >
             <Trash2 className="w-3 h-3" />
           </button>
           <button
             onClick={() => void handleToggleWindowMode()}
             className={`p-1 rounded ${isWindowed ? 'bg-indigo-500 text-white hover:bg-indigo-400' : 'bg-slate-800 hover:bg-slate-700'}`}
-            title={isWindowed ? t('minimap.switchToOverlay') : t('minimap.switchToWindowed')}
+            data-mp-tooltip="" aria-label={isWindowed ? t('minimap.switchToOverlay') : t('minimap.switchToWindowed')}
           >
             {isWindowed ? <Layers className="w-3 h-3" /> : <AppWindow className="w-3 h-3" />}
           </button>
@@ -699,7 +745,7 @@ export const MinimapOverlay: React.FC = () => {
                 ? 'bg-emerald-600/90 text-white hover:bg-emerald-500'
                 : 'bg-amber-600/90 text-white hover:bg-amber-500'
             } ${isWindowed ? 'opacity-90 cursor-default' : ''}`}
-            title={
+            data-mp-tooltip="" aria-label={
               isWindowed
                 ? t('minimap.captureAlwaysAllowedWindowed')
                 : allowCapture
@@ -712,43 +758,36 @@ export const MinimapOverlay: React.FC = () => {
           <button
             onClick={() => void handleSaveScreenshot()}
             className="p-1 rounded bg-slate-800 hover:bg-sky-600"
-            title={t('minimap.saveScreenshot')}
+            data-mp-tooltip="" aria-label={t('minimap.saveScreenshot')}
           >
             <Camera className="w-3 h-3" />
           </button>
           {!isWindowed && (
-            <input
-              type="range"
+            <Slider
+              label={t('minimap.opacity')}
+              percent
+              step={1}
               min={30}
               max={100}
               value={Math.round(opacity * 100)}
-              onChange={(e) => {
-                const next = Number(e.target.value) / 100;
+              onChange={value => {
+                const next = value / 100;
                 setOpacity(next);
                 syncPrefsToMain({ opacity: next });
               }}
-              className="w-12 accent-amber-400 cursor-pointer"
-              title={`${t('minimap.opacity')} ${Math.round(opacity * 100)}%`}
+              className="w-12"
             />
           )}
           {!snapshot?.active && islands.length > 0 && (
-            <select
-              value={activeIslandId}
-              onChange={(e) => setPreviewIslandId(e.target.value)}
-              className="max-w-[92px] truncate rounded bg-slate-800 text-[10px] px-1 py-0.5 border border-slate-600"
-              title={t('minimap.selectIsland')}
-            >
-              {islands.map((isl) => (
-                <option key={isl.island_id} value={isl.island_id}>
-                  {isl.planet_name} ({isl.tree_count})
-                </option>
-              ))}
-            </select>
+            <SelectDropdown value={activeIslandId} onChange={setPreviewIslandId}
+              className="min-w-0 max-w-[92px]" triggerClassName="!h-6 !px-1 !text-[10px]"
+              ariaLabel={t('minimap.selectIsland')} minMenuWidth={148}
+              options={islands.map(isl => ({ value: isl.island_id, label: `${isl.planet_name} (${isl.tree_count})` }))} />
           )}
           <button
             onClick={() => void invoke('close_minimap_window')}
             className="ml-auto p-1 rounded bg-slate-800 hover:bg-rose-600"
-            title={t('minimap.close')}
+            data-mp-tooltip="" aria-label={t('minimap.close')}
           >
             <X className="w-3 h-3" />
           </button>
@@ -773,7 +812,7 @@ export const MinimapOverlay: React.FC = () => {
 
       {poseDisplay && (
         <div
-          title={poseDisplay.tooltip}
+          data-mp-tooltip={poseDisplay.tooltip}
           className="flex items-center justify-between gap-2 px-2 py-0.5 bg-slate-950/85 border-t border-slate-800/70 text-[10px] leading-tight shrink-0"
         >
           <span className="font-mono tabular-nums tracking-tight text-sky-200 truncate">

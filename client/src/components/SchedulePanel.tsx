@@ -1,11 +1,11 @@
+import { FloatingScroll } from './ui/FloatingScroll';
+import { DisclosureChevron } from '@/components/ui/Disclosure';
 import { useState, useCallback, useEffect, useRef, type CSSProperties, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Clock,
   Plus,
   X,
-  ChevronDown,
-  ChevronRight,
   Trash2,
   ToggleLeft,
   ToggleRight,
@@ -15,28 +15,139 @@ import { useShallow } from 'zustand/react/shallow';
 import type { SchedulePolicy } from '@/types/interface';
 import clsx from 'clsx';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SegmentedButton } from './ui/Segmented';
 import { DialogFrame } from './ui/DialogFrame';
 import { ModalPortal } from './ui/Modal';
 import { SwitchButton } from './FormControls';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { ScheduleReset } from './ScheduleReset';
+import { resolveSchedulePanel, type SchedulePanelTarget } from './toolbar/schedule';
+import { SelectDropdown, isTargetInsideOwnedSelectMenu } from './ui/SelectDropdown';
 import { MobileSheet } from './shell/MobileSheet';
 
 const generateId = () => Math.random().toString(36).substring(2, 9);
-const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function formatPolicyWeekdays(weekdays: number[], weekdayLabels: string[], t: (k: string) => string): string {
+function formatPolicyWeekdays(
+  weekdays: number[],
+  weekdayLabels: string[],
+  t: (k: string) => string,
+  language: string,
+): string {
   if (weekdays.length === 0) return t('schedule.noWeekdays');
   if (weekdays.length === 7) return t('schedule.everyday');
   if (weekdays.length === 5 && [1, 2, 3, 4, 5].every((d) => weekdays.includes(d))) {
-    return '周一至周五';
+    return t('schedule.weekdaysMonToFri');
   }
-  return weekdays.map((d) => weekdayLabels[d]).join('、');
+  const sep = language.toLowerCase().startsWith('zh') ? '、' : ', ';
+  return weekdays.map((d) => weekdayLabels[d]).join(sep);
 }
 
 function formatPolicyTimes(times: string[], t: (k: string) => string): string {
   if (times.length === 0) return t('schedule.noTimes');
   if (times.length <= 3) return times.join(', ');
   return `${times.length} ${t('schedule.timesSelected')}`;
+}
+
+function WeekdayPicker({ value, onChange }: { value: number[]; onChange: (days: number[]) => void }) {
+  const { t } = useTranslation();
+  const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
+  const shortWeekdayLabels = [
+    t('schedule.shortWeekday0'),
+    t('schedule.shortWeekday1'),
+    t('schedule.shortWeekday2'),
+    t('schedule.shortWeekday3'),
+    t('schedule.shortWeekday4'),
+    t('schedule.shortWeekday5'),
+    t('schedule.shortWeekday6'),
+  ];
+  const all = value.length === 7;
+  return (
+    <div className="mp-weekdays">
+      <div className="mp-segmented" role="group" aria-label={t('schedule.repeatDays')}>
+        <SegmentedButton active={all} onClick={() => onChange(all ? [] : [0, 1, 2, 3, 4, 5, 6])}>
+          {t('schedule.everyday')}
+        </SegmentedButton>
+        {[1, 2, 3, 4, 5, 6, 0].map((day) => {
+          const active = value.includes(day);
+          return (
+            <SegmentedButton
+              key={day}
+              active={active}
+              aria-label={weekdayLabels[day]}
+              data-mp-tooltip={weekdayLabels[day]}
+              onClick={() => onChange(active ? value.filter(d => d !== day) : [...value, day].sort((a, b) => a - b))}
+            >
+              {shortWeekdayLabels[day]}
+            </SegmentedButton>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+const hours = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+const minutes = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
+
+function ScheduleTimes({ times, onChange }: { times: string[]; onChange: (times: string[]) => void }) {
+  const { t } = useTranslation();
+  const taken = new Set(times);
+  const addTime = () => {
+    // Prefer whole hours starting at 08:00, then fill unused minutes.
+    for (const minute of minutes) {
+      for (let i = 0; i < 24; i++) {
+        const time = hours[(8 + i) % 24] + ':' + minute;
+        if (!taken.has(time)) {
+          onChange([...times, time]);
+          return;
+        }
+      }
+    }
+  };
+
+  return (
+    <div className="mp-s-row">
+      <div>
+        <div className="mp-s-label">{t('schedule.startTime')}</div>
+        <p className="mp-s-desc">{t('schedule.localTimeHint')}</p>
+      </div>
+      <div className="mp-s-times">
+        {times.map((time, index) => {
+          const [hour, minute] = time.split(':');
+          const segment = (label: string, value: string, values: string[], format: (v: string) => string) => (
+            <SelectDropdown
+              ariaLabel={label}
+              value={value}
+              compactTrigger={{ content: value }}
+              options={values.map((v) => ({ value: v, label: v, disabled: v !== value && taken.has(format(v)) }))}
+              minMenuWidth={80}
+              maxMenuHeight={224}
+              onChange={(v) => onChange(times.map((tm, i) => i === index ? format(v) : tm))}
+            />
+          );
+          return (
+            <div key={index} role="group" aria-label={time} className="mp-time-picker">
+              {segment(t('schedule.hour'), hour, hours, (v) => v + ':' + minute)}
+              <span aria-hidden>:</span>
+              {segment(t('schedule.minute'), minute, minutes, (v) => hour + ':' + v)}
+              <button
+                type="button"
+                className="mp-chip-close grid size-6 place-items-center rounded-md text-text-muted hover:bg-bg-hover hover:text-text-primary"
+                onClick={() => onChange(times.filter((_, i) => i !== index))}
+                aria-label={t('common.delete') + ' ' + time}
+              >
+                <X className="size-3.5" />
+              </button>
+            </div>
+          );
+        })}
+        <button type="button" onClick={addTime} disabled={taken.size >= 1440} className="mp-btn mp-btn-sm">
+          <Plus className="size-3.5" />
+          {t('schedule.addTime')}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /** Artideck 02d lightweight desktop quick-toggle popover for ScheduleButton */
@@ -53,7 +164,7 @@ export function ScheduleQuickPopover({
   onEditPolicy: (policyId: string) => void;
   onAddPolicy: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const isMobile = useIsMobile();
   const { instances, updateInstance } = useAppStore();
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -82,6 +193,7 @@ export function ScheduleQuickPopover({
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && popoverRef.current?.contains(target)) return;
+      if (isTargetInsideOwnedSelectMenu('schedule', target)) return;
       if (target?.closest?.('[data-schedule-trigger="true"]')) return;
       onClose();
     };
@@ -113,7 +225,10 @@ export function ScheduleQuickPopover({
   };
 
   const policiesList = (
-    <div className={clsx(isMobile ? 'overflow-y-auto divide-y divide-border' : 'max-h-[260px] overflow-y-auto divide-y divide-border')}>
+    <FloatingScroll
+      frameClassName={isMobile ? 'shrink' : 'max-h-[260px]'}
+      className="divide-y divide-border"
+    >
       {policies.length === 0 ? (
         <div className="px-4 py-6 text-center text-xs text-text-muted">
           {t('schedule.noPolicies')}
@@ -122,45 +237,45 @@ export function ScheduleQuickPopover({
         policies.map((policy) => (
           <div
             key={policy.id}
-            className="flex items-center justify-between gap-2 px-2 py-1.5 hover:bg-bg-hover/70 transition-colors"
+            className={clsx(
+              'flex items-center gap-2 py-1.5 hover:bg-bg-hover/70 transition-colors',
+              isMobile ? 'pl-2 pr-4' : 'pl-3 pr-5',
+            )}
           >
             <button
               type="button"
               onClick={() => onEditPolicy(policy.id)}
-              className="min-w-0 flex-1 text-left px-2 py-1.5 rounded-[6px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+              className="min-w-0 flex-1 text-left px-2 py-1.5 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
             >
-              <div className="text-[13.5px] font-medium text-text-primary truncate">
+              <div className="text-reading font-medium text-text-primary truncate">
                 {policy.name}
               </div>
-              <div className="text-[12px] text-text-muted truncate mt-0.5 tabular-nums">
-                {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
+              <div className="text-body text-text-muted truncate mt-0.5 tabular-nums">
+                {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t, i18n.language)} ·{' '}
                 {formatPolicyTimes(policy.times, t)}
               </div>
             </button>
-            <div className="shrink-0 pr-2">
-              <SwitchButton
-                value={policy.enabled}
-                ariaLabel={policy.name}
-                onChange={(v) => handleTogglePolicy(policy.id, v)}
-              />
-            </div>
+            <SwitchButton
+              value={policy.enabled}
+              ariaLabel={policy.name}
+              onChange={(v) => handleTogglePolicy(policy.id, v)}
+            />
           </div>
         ))
       )}
-    </div>
+    </FloatingScroll>
   );
 
   const footerBar = (
-    <div className="flex items-center justify-between gap-2 px-4 py-2.5 border-t border-border bg-bg-panel/40">
+    <div className="flex items-center px-3 py-1.5">
       <button
         type="button"
         onClick={onAddPolicy}
-        className="inline-flex items-center gap-1 text-[13px] font-medium text-accent hover:text-accent-hover transition-colors"
+        className="inline-flex h-8 items-center gap-1 rounded-md px-2 text-reading font-medium text-accent hover:bg-bg-hover transition-colors"
       >
         <Plus className="w-3.5 h-3.5" />
-        <span>新增策略</span>
+        <span>{t('schedule.addPolicyBtn')}</span>
       </button>
-      <span className="text-xs text-text-muted">点击策略弹出编辑窗口</span>
     </div>
   );
 
@@ -180,6 +295,7 @@ export function ScheduleQuickPopover({
         }
         maxHeight="75dvh"
       >
+        <ScheduleReset />
         {policiesList}
         {footerBar}
       </MobileSheet>
@@ -193,115 +309,78 @@ export function ScheduleQuickPopover({
         role="dialog"
         aria-label={t('schedule.title')}
         style={positionStyle}
-        className="mxu-overlay-surface fixed z-[145] w-[320px] max-w-[calc(100vw-24px)] rounded-[12px] border border-border-strong bg-bg-elevated shadow-[var(--mp-shadow-popover)] overflow-hidden"
+        className="mxu-overlay-surface fixed z-[145] w-[376px] max-w-[calc(100vw-24px)] max-h-[calc(100dvh-80px)] rounded-xl bg-bg-elevated shadow-[var(--mp-shadow-popover)] overflow-y-auto"
       >
-      {/* Master header toggle */}
-      <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border">
-        <span className="text-[14px] font-semibold text-text-primary">{t('schedule.title')}</span>
-        <SwitchButton
-          value={anyEnabled}
-          ariaLabel={t('schedule.title')}
-          disabled={policies.length === 0}
-          onChange={handleToggleAll}
-        />
-      </div>
+        <ScheduleReset />
+        <div className="flex items-center justify-between gap-3 px-5 pt-4 pb-2">
+          <span className="text-reading font-semibold text-text-primary">{t('schedule.title')}</span>
+          <SwitchButton
+            value={anyEnabled}
+            ariaLabel={t('schedule.title')}
+            disabled={policies.length === 0}
+            onChange={handleToggleAll}
+          />
+        </div>
 
-      {/* Policies list */}
-      {policiesList}
+        {policies.length > 0 && policiesList}
 
-      {/* Bottom add policy footer */}
-      {footerBar}
+        {/* Bottom add policy footer */}
+        {footerBar}
       </div>
     </ModalPortal>
   );
 }
 
 interface SchedulePanelProps {
-  instanceId: string;
+  target: SchedulePanelTarget;
   onClose: () => void;
-  /** When set (desktop 02e flow), opens Artideck hairline single-policy editor modal. */
-  editingPolicyId?: string | 'new' | null;
 }
 
 /** Artideck 02e single-policy hairline edit modal */
-function SinglePolicyEditorModal({
-  instanceId,
-  editingPolicyId,
-  onClose,
-}: {
-  instanceId: string;
-  editingPolicyId: string | 'new';
-  onClose: () => void;
-}) {
+function SinglePolicyEditorModal({ target, onClose }: SchedulePanelProps) {
   const { t } = useTranslation();
-  const { instances, updateInstance, confirmBeforeDelete } = useAppStore();
-  const instance = instances.find((i) => i.id === instanceId);
-  const policies = instance?.schedulePolicies || [];
-  const existing =
-    editingPolicyId === 'new' ? null : policies.find((p) => p.id === editingPolicyId) ?? null;
+  const { getActiveInstance, updateInstance, confirmBeforeDelete } = useAppStore();
+  const instance = getActiveInstance();
+  const panel = resolveSchedulePanel(instance, target);
+  const existing = panel?.existing;
 
-  const [enabled, setEnabled] = useState(existing ? existing.enabled : true);
-  const [name, setName] = useState(
-    existing ? existing.name : `${t('schedule.defaultPolicyName')} ${policies.length + 1}`,
-  );
-  const [weekdays, setWeekdays] = useState<number[]>(
-    existing ? [...existing.weekdays] : [1, 2, 3, 4, 5],
-  );
-  const [times, setTimes] = useState<string[]>(existing ? [...existing.times] : ['06:15']);
-  const [addingTime, setAddingTime] = useState(false);
-  const [timeDraft, setTimeDraft] = useState('08:00');
+  const [defaults] = useState(() => ({
+    name: `${t('schedule.defaultPolicyName')} ${(panel?.policies.length ?? 0) + 1}`,
+    weekdays: [1, 2, 3, 4, 5],
+    times: ['06:15'],
+  }));
+  // Only locally edited fields override updates synced while the dialog is open.
+  const [edits, setEdits] = useState<Partial<typeof defaults>>({});
+  const edit = (patch: Partial<typeof defaults>) => setEdits(prev => ({ ...prev, ...patch }));
+  const { name, weekdays, times } = { ...(existing ?? defaults), ...edits };
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-
-  const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
-  const shortWeekdayLabels = ['日', '一', '二', '三', '四', '五', '六'];
-  const tzOffset = -new Date().getTimezoneOffset() / 60;
-  const tzLabel = `UTC${tzOffset >= 0 ? '+' : ''}${tzOffset}`;
-
-  const toggleWeekday = (day: number) => {
-    setWeekdays((prev) =>
-      prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort((a, b) => a - b),
-    );
-  };
-
-  const toggleEveryday = () => {
-    setWeekdays((prev) => (prev.length === 7 ? [] : [0, 1, 2, 3, 4, 5, 6]));
-  };
-
-  const commitAddTime = () => {
-    if (!TIME_PATTERN.test(timeDraft)) return;
-    if (!times.includes(timeDraft)) {
-      setTimes((prev) => [...prev, timeDraft].sort((a, b) => a.localeCompare(b)));
-    }
-    setAddingTime(false);
-  };
-
-  const removeTime = (value: string) => {
-    setTimes((prev) => prev.filter((x) => x !== value));
-  };
+  if (!panel) return null;
 
   const handleSave = () => {
-    const cleanName = name.trim() || t('schedule.defaultPolicyName');
+    // A sync can remove the target while the editor or its confirmation is open.
+    const current = resolveSchedulePanel(getActiveInstance(), target);
+    if (!current) return onClose();
+    const { policies, existing } = current;
+    const latest = existing ?? defaults;
     const nextPolicy: SchedulePolicy = {
       id: existing ? existing.id : generateId(),
-      name: cleanName,
-      enabled,
-      weekdays,
-      times,
+      name: edits.name === undefined ? latest.name : edits.name.trim() || t('schedule.defaultPolicyName'),
+      enabled: existing?.enabled ?? true,
+      weekdays: edits.weekdays ?? latest.weekdays,
+      times: edits.times ? [...edits.times].sort() : latest.times,
     };
     const nextList = existing
       ? policies.map((p) => (p.id === existing.id ? nextPolicy : p))
       : [...policies, nextPolicy];
-    updateInstance(instanceId, { schedulePolicies: nextList });
+    updateInstance(target.instanceId, { schedulePolicies: nextList });
     onClose();
   };
 
   const performDelete = () => {
-    if (!existing) {
-      onClose();
-      return;
-    }
-    updateInstance(instanceId, {
-      schedulePolicies: policies.filter((p) => p.id !== existing.id),
+    const current = resolveSchedulePanel(getActiveInstance(), target);
+    if (!current?.existing) return onClose();
+    updateInstance(target.instanceId, {
+      schedulePolicies: current.policies.filter((p) => p.id !== target.editingPolicyId),
     });
     onClose();
   };
@@ -313,8 +392,8 @@ function SinglePolicyEditorModal({
         onClose={onClose}
         width={540}
         closeLabel={t('common.close')}
-        title={existing ? '编辑定时策略' : '新增定时策略'}
-        description={`作用于当前实例「${instance?.name || ''}」· 错过或失败记录自动写入运行日志`}
+        title={existing ? t('schedule.editPolicyTitle') : t('schedule.addPolicyTitle')}
+        description={t('schedule.dialogDesc', { name: instance?.name || '' })}
         footer={
           <>
             {existing && (
@@ -324,9 +403,11 @@ function SinglePolicyEditorModal({
                   if (confirmBeforeDelete) setShowDeleteConfirm(true);
                   else performDelete();
                 }}
-                className="mp-btn mp-btn-sm mp-btn-ghost !text-error mr-auto"
+                className="mp-btn mp-btn-sm mp-btn-ghost mr-auto hover:text-error"
+                aria-label={t('schedule.deletePolicyBtn')}
+                data-mp-tooltip={t('schedule.deletePolicyBtn')}
               >
-                删除策略
+                <Trash2 aria-hidden className="size-4" />
               </button>
             )}
             <button type="button" onClick={onClose} className="mp-btn mp-btn-sm">
@@ -337,20 +418,12 @@ function SinglePolicyEditorModal({
               onClick={handleSave}
               className="mp-btn mp-btn-sm mp-btn-primary"
             >
-              保存策略
+              {t('schedule.savePolicyBtn')}
             </button>
           </>
         }
       >
-        <div>
-          {/* 启用策略 */}
-          <div className="mp-s-row">
-            <div className="mp-s-label">启用策略</div>
-            <div className="mp-s-ctrl">
-              <SwitchButton value={enabled} onChange={setEnabled} />
-            </div>
-          </div>
-
+        <div className="mp-schedule-form">
           {/* 策略名称 */}
           <div className="mp-s-row">
             <label htmlFor="schedule-policy-name" className="mp-s-label">
@@ -361,8 +434,8 @@ function SinglePolicyEditorModal({
                 id="schedule-policy-name"
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="mp-input !h-9 w-64"
+                onChange={(e) => edit({ name: e.target.value })}
+                className="mp-input mp-control-sm w-full"
               />
             </div>
           </div>
@@ -370,109 +443,10 @@ function SinglePolicyEditorModal({
           {/* 重复日期 */}
           <div className="mp-s-row">
             <div className="mp-s-label">{t('schedule.repeatDays')}</div>
-            <div className="mp-s-ctrl flex-wrap gap-1.5">
-              <button
-                type="button"
-                onClick={toggleEveryday}
-                className={clsx(
-                  'h-8 px-2.5 rounded-[7px] border text-xs font-medium transition-colors',
-                  weekdays.length === 7
-                    ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold'
-                    : 'border-border-strong bg-bg-elevated text-text-secondary hover:border-accent',
-                )}
-              >
-                {t('schedule.everyday')}
-              </button>
-              {[1, 2, 3, 4, 5, 6, 0].map((day) => {
-                const active = weekdays.includes(day);
-                return (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() => toggleWeekday(day)}
-                    title={weekdayLabels[day]}
-                    className={clsx(
-                      'w-8 h-8 rounded-[7px] border text-xs font-medium transition-colors inline-flex items-center justify-center',
-                      active
-                        ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold'
-                        : 'border-border-strong bg-bg-elevated text-text-secondary hover:border-accent',
-                    )}
-                  >
-                    {shortWeekdayLabels[day] ?? weekdayLabels[day]}
-                  </button>
-                );
-              })}
-            </div>
+            <WeekdayPicker value={weekdays} onChange={(weekdays) => edit({ weekdays })} />
           </div>
 
-          {/* 开始时间 */}
-          <div className="mp-s-row">
-            <div className="min-w-0">
-              <div className="mp-s-label">{t('schedule.startTime')}</div>
-              <p className="mp-s-desc">支持多时间点 ({tzLabel})</p>
-            </div>
-            <div className="mp-s-ctrl flex-wrap gap-1.5 justify-end">
-              {times.map((tm) => (
-                <span
-                  key={tm}
-                  className="inline-flex items-center gap-1.5 h-8 pl-2.5 pr-1.5 rounded-[7px] border border-border-strong bg-bg-elevated text-xs font-mono font-medium text-text-primary tabular-nums"
-                >
-                  <span>{tm}</span>
-                  <button
-                    type="button"
-                    onClick={() => removeTime(tm)}
-                    aria-label={`${t('common.delete')} ${tm}`}
-                    className="w-4 h-4 rounded inline-flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-bg-hover"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-              {addingTime ? (
-                <div className="inline-flex items-center gap-1">
-                  <input
-                    type="time"
-                    value={timeDraft}
-                    onChange={(e) => setTimeDraft(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        commitAddTime();
-                      } else if (e.key === 'Escape') {
-                        setAddingTime(false);
-                      }
-                    }}
-                    className="mp-input !h-8 w-28 font-mono text-xs"
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    onClick={commitAddTime}
-                    className="mp-btn mp-btn-sm mp-btn-primary !px-2.5"
-                  >
-                    {t('common.confirm')}
-                  </button>
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setAddingTime(true)}
-                  className="mp-btn mp-btn-sm"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{t('schedule.addTime')}</span>
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* 当前摘要 */}
-          <div className="mp-s-row">
-            <span className="text-xs text-text-muted">当前摘要</span>
-            <span className="text-[13px] font-medium text-text-primary tabular-nums">
-              {formatPolicyWeekdays(weekdays, weekdayLabels, t)} · {formatPolicyTimes(times, t)}
-            </span>
-          </div>
+          <ScheduleTimes times={times} onChange={(times) => edit({ times })} />
         </div>
       </DialogFrame>
 
@@ -507,25 +481,10 @@ function PolicyCard({
   isExpanded: boolean;
   onToggleExpand: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const confirmBeforeDelete = useAppStore((state) => state.confirmBeforeDelete);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  const [timeDraft, setTimeDraft] = useState('08:00');
   const weekdayLabels = t('schedule.weekdays', { returnObjects: true }) as string[];
-
-  const handleToggleWeekday = (day: number) => {
-    const newWeekdays = policy.weekdays.includes(day)
-      ? policy.weekdays.filter((d) => d !== day)
-      : [...policy.weekdays, day].sort((a, b) => a - b);
-    onUpdate({ weekdays: newWeekdays });
-  };
-
-  const handleAddTime = () => {
-    if (!TIME_PATTERN.test(timeDraft)) return;
-    if (policy.times.includes(timeDraft)) return;
-    const newTimes = [...policy.times, timeDraft].sort((a, b) => a.localeCompare(b));
-    onUpdate({ times: newTimes });
-  };
 
   return (
     <div
@@ -541,7 +500,7 @@ function PolicyCard({
         <button
           onClick={() => onUpdate({ enabled: !policy.enabled })}
           className="p-1 rounded-lg hover:bg-bg-hover"
-          title={policy.enabled ? t('schedule.disable') : t('schedule.enable')}
+          data-mp-tooltip={policy.enabled ? t('schedule.disable') : t('schedule.enable')}
         >
           {policy.enabled ? (
             <ToggleRight className="w-5 h-5 text-accent" />
@@ -549,12 +508,8 @@ function PolicyCard({
             <ToggleLeft className="w-5 h-5 text-text-muted" />
           )}
         </button>
-        <button onClick={onToggleExpand} className="p-1 rounded-lg hover:bg-bg-hover">
-          {isExpanded ? (
-            <ChevronDown className="w-4 h-4 text-text-secondary" />
-          ) : (
-            <ChevronRight className="w-4 h-4 text-text-secondary" />
-          )}
+        <button aria-expanded={isExpanded} aria-label={policy.name} onClick={onToggleExpand} className="p-1 rounded-lg hover:bg-bg-hover">
+          <DisclosureChevron expanded={isExpanded} />
         </button>
         <button
           onClick={() => {
@@ -562,7 +517,8 @@ function PolicyCard({
             else onDelete();
           }}
           className="p-1 rounded-lg hover:bg-error/10 text-text-muted hover:text-error"
-          title={t('common.delete')}
+          data-mp-tooltip={t('schedule.deletePolicyBtn')}
+          aria-label={t('schedule.deletePolicyBtn')}
         >
           <Trash2 className="w-4 h-4" />
         </button>
@@ -578,82 +534,23 @@ function PolicyCard({
               type="text"
               value={policy.name}
               onChange={(e) => onUpdate({ name: e.target.value })}
-              className="mp-input w-full !h-8"
+              className="mp-input mp-control-sm w-full"
             />
           </div>
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-text-secondary">
               {t('schedule.repeatDays')}
             </label>
-            <div className="flex flex-wrap gap-1">
-              <button
-                onClick={() =>
-                  onUpdate({ weekdays: policy.weekdays.length === 7 ? [] : [0, 1, 2, 3, 4, 5, 6] })
-                }
-                className={clsx(
-                  'px-2 py-1 text-xs rounded-lg border',
-                  policy.weekdays.length === 7
-                    ? 'bg-accent text-on-accent border-accent'
-                    : 'bg-bg-primary text-text-secondary border-border',
-                )}
-              >
-                {t('schedule.everyday')}
-              </button>
-              {[1, 2, 3, 4, 5, 6, 0].map((day) => (
-                <button
-                  key={day}
-                  onClick={() => handleToggleWeekday(day)}
-                  className={clsx(
-                    'px-2 py-1 text-xs rounded-lg border',
-                    policy.weekdays.includes(day)
-                      ? 'bg-accent text-on-accent border-accent'
-                      : 'bg-bg-primary text-text-secondary border-border',
-                  )}
-                >
-                  {weekdayLabels[day]}
-                </button>
-              ))}
-            </div>
+            <WeekdayPicker value={policy.weekdays} onChange={(weekdays) => onUpdate({ weekdays })} />
           </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center gap-1.5">
-              <input
-                type="time"
-                value={timeDraft}
-                onChange={(e) => setTimeDraft(e.target.value)}
-                className="mp-input flex-1 !h-8"
-              />
-              <button
-                onClick={handleAddTime}
-                disabled={!TIME_PATTERN.test(timeDraft) || policy.times.includes(timeDraft)}
-                className="mp-btn mp-btn-sm"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t('schedule.addTime')}</span>
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {policy.times.map((time) => (
-                <span
-                  key={time}
-                  className="flex items-center gap-1 pl-2 pr-1 py-1 text-xs rounded-lg border border-accent bg-accent/10 text-accent"
-                >
-                  {time}
-                  <button
-                    onClick={() => onUpdate({ times: policy.times.filter((x) => x !== time) })}
-                    className="p-0.5 rounded-lg hover:bg-accent/20"
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                </span>
-              ))}
-            </div>
+          <div className="mp-schedule-form">
+            <ScheduleTimes times={policy.times} onChange={(times) => onUpdate({ times: times.sort() })} />
           </div>
         </div>
       ) : (
         <div className="px-3 pb-2">
           <p className="text-xs text-text-muted truncate">
-            {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t)} ·{' '}
+            {formatPolicyWeekdays(policy.weekdays, weekdayLabels, t, i18n.language)} ·{' '}
             {formatPolicyTimes(policy.times, t)}
           </p>
         </div>
@@ -796,15 +693,9 @@ function SchedulePolicyListModal({
   );
 }
 
-export function SchedulePanel({ instanceId, onClose, editingPolicyId }: SchedulePanelProps) {
-  if (editingPolicyId) {
-    return (
-      <SinglePolicyEditorModal
-        instanceId={instanceId}
-        editingPolicyId={editingPolicyId}
-        onClose={onClose}
-      />
-    );
+export function SchedulePanel({ target, onClose }: SchedulePanelProps) {
+  if (target.editingPolicyId !== undefined) {
+    return <SinglePolicyEditorModal target={target} onClose={onClose} />;
   }
-  return <SchedulePolicyListModal instanceId={instanceId} onClose={onClose} />;
+  return <SchedulePolicyListModal instanceId={target.instanceId} onClose={onClose} />;
 }

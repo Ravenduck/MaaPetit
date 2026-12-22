@@ -1,8 +1,10 @@
+import { channelKey } from '@/notifications/delivery';
 import { describe, expect, it } from 'vitest';
 import type { ChannelDeliveryResult, DeliveryHistory } from '@/stores/types';
-import { beginDelivery, finishDelivery, normalizeDeliveryResult } from '@/utils/notificationDeliveryHistory';
+import { receiptFor } from '@/notifications/receipts';
+import { beginDelivery, finishDelivery, reconcileTests } from '@/utils/notificationDeliveryHistory';
 
-const initial: DeliveryHistory = { generation: 0, pendingTests: new Map(), channels: {}, latest: null };
+const initial: DeliveryHistory = { generation: 0, manual: new Map(), latest: null };
 
 function accepted(id: string): ChannelDeliveryResult {
   return {
@@ -13,44 +15,115 @@ function accepted(id: string): ChannelDeliveryResult {
 }
 
 describe('delivery history', () => {
-  it('keeps the latest attempt globally and per channel when run and test return out of order', () => {
-    let history = beginDelivery(initial, ['qq', 'webhook'], 'run');
-    history = beginDelivery(history, ['qq'], 'test');
-    const uncertain = { ...accepted('qq'), success: false, status: 'unknown' as const };
+  const qq = accepted('qq');
+  const key = channelKey(qq);
+
+  it('keeps the latest global receipt separate from the manual result in both reply orders', () => {
+    const uncertain = { ...qq, success: false, status: 'unknown' as const };
+    let history = beginDelivery(initial, [qq], 'run');
+    history = beginDelivery(history, [qq], 'test');
     history = finishDelivery(history, 2, [uncertain], 'test', 2);
-    history = finishDelivery(history, 1, [accepted('qq'), accepted('webhook')], 'run', 3);
+    history = finishDelivery(history, 1, [qq], 'run', 3);
     expect(history.latest?.results).toEqual([uncertain]);
-    expect(history.channels.qq.result?.status).toBe('unknown');
-    expect(history.channels.webhook.result?.status).toBe('accepted');
+    expect(history.manual.get(key)?.result).toEqual(uncertain);
+    history = beginDelivery(history, [qq], 'test');
+    history = beginDelivery(history, [qq], 'run');
+    history = finishDelivery(history, 4, [qq], 'run', 4);
+    expect(history.manual.get(key)?.result).toBeNull();
+    history = finishDelivery(history, 3, [uncertain], 'test', 5);
+    expect(history.manual.get(key)?.result).toEqual(uncertain);
+    expect(history.latest?.results).toEqual([qq]);
   });
 
-  it('ignores old test results once a newer run starts', () => {
-    let history = beginDelivery(initial, ['qq'], 'test');
-    history = beginDelivery(history, ['qq'], 'run');
-    history = finishDelivery(history, 1, [accepted('qq')], 'test', 2);
-    expect(history.latest).toBeNull();
-    expect(history.channels.qq.result).toBeNull();
-  });
-
-  it('keeps a manual test pending even after a newer run finishes', () => {
-    let history = beginDelivery(initial, ['qq'], 'test');
-    history = beginDelivery(history, ['qq'], 'run');
-    const runResult = accepted('qq');
-    history = finishDelivery(history, 2, [runResult], 'run', 2);
-    expect(history.pendingTests.has('qq')).toBe(true);
-    history = finishDelivery(history, 1, [], 'test', 3);
-    expect(history.pendingTests.has('qq')).toBe(false);
-    expect(history.channels.qq.result).toBe(runResult);
+  it('requires matching type and generation and releases only the completed attempt', () => {
+    const hook = { ...qq, type: 'customWebhook' };
+    let history = beginDelivery(initial, [qq], 'test');
+    history = beginDelivery(history, [hook], 'test');
+    history = finishDelivery(history, 1, [hook], 'test', 1);
+    expect(history.manual.has(key)).toBe(false);
+    expect(history.manual.get(channelKey(hook))?.result).toBeNull();
+    history = finishDelivery(history, 2, [], 'test', 2);
+    expect(history.manual.size).toBe(0);
   });
 
   it('supports legacy results without guessing segment totals or exposing arbitrary errors', () => {
-    expect(normalizeDeliveryResult({ id: 'qq', type: 'qqBot', success: true })).toMatchObject({
+    expect(receiptFor(qq, { id: 'qq', type: 'qqBot', success: true })).toMatchObject({
       status: 'accepted', totalSegments: null, acceptedSegments: 0,
     });
-    expect(normalizeDeliveryResult({ id: 'qq', type: 'qqBot', success: false, error: 'secret' })).toMatchObject({
+    expect(receiptFor(qq, { id: 'qq', type: 'qqBot', success: false, error: 'secret' })).toMatchObject({
       status: 'unknown', phase: null, error: null,
     });
     const partial = { ...accepted('qq'), success: false, status: 'partial' as const, totalSegments: 2 };
-    expect(normalizeDeliveryResult(partial)).toEqual(partial);
+    expect(receiptFor(qq, partial)).toEqual(partial);
   });
+});
+
+it('keeps only the target identity when segment evidence is missing', () => {
+  const channel = { id: 'q', type: 'qqBot', appSecret: 'private', success: true };
+  const lost = receiptFor(channel, null);
+  expect(lost).toEqual(receiptFor(channel, { id: 'q', type: 'qqBot', success: false }));
+  expect(lost).not.toHaveProperty('appSecret');
+  expect(receiptFor(channel, channel)).not.toHaveProperty('appSecret');
+});
+
+it('normalizes v2 flags from evidence and removes free-form text', () => {
+  for (const status of ['accepted', 'failed', 'unknown', 'partial', 'not_attempted'] as const) {
+    const reply = { ...accepted('id'), status, success: status !== 'accepted', error: 'private', appSecret: 'private' };
+    const result = receiptFor(accepted('id'), reply);
+    expect(result).not.toHaveProperty('appSecret');
+    expect(result.success).toBe(status === 'accepted');
+    expect(result.error).toBeNull();
+  }
+});
+
+it('does not keep arbitrary IPC fields in segment evidence', () => {
+  const target = accepted('q');
+  const reply = { ...target, currentSegment: { ...target.currentSegment, url: 'private' } };
+  expect(receiptFor(target, reply)).toEqual(target);
+});
+
+it.each(['botToken', 'chatId', 'messageThreadId'])('discards a late Telegram result after editing %s and reverting', field => {
+  const tg = { id: 'tg', type: 'telegram' as const, enabled: false, botToken: 'token', chatId: '-1', messageThreadId: '12' };
+  const settings = (target: typeof tg) => ({
+    externalNotification: {
+      delivery: { enable: true, sendWhenComplete: true, sendWhenError: true },
+      configs: [target],
+    },
+    lockedSecrets: [],
+  });
+  const original = settings(tg);
+  const changed = settings({ ...tg, [field]: '123' });
+  const result = { ...accepted(tg.id), type: tg.type };
+  const started = beginDelivery(initial, [result], 'test', 0);
+  const edited = reconcileTests(started, original, changed);
+  const reverted = reconcileTests(edited, changed, original);
+  expect(finishDelivery(reverted, 1, [result], 'test', 10).manual.size).toBe(0);
+});
+
+it('revokes a ServerChan Max manual receipt when its SendKey changes', () => {
+  const keyA = `scx-475415-${'Ab3'.repeat(8)}`;
+  const keyB = `scx-475415-${'Cd4'.repeat(8)}`;
+  const makeSettings = (sendKey: string) => ({
+    externalNotification: {
+      delivery: { enable: true, sendWhenComplete: true, sendWhenError: true },
+      configs: [{ id: 'scm', type: 'serverChanMax' as const, sendKey }],
+    },
+    lockedSecrets: [],
+  });
+  const scm = { ...accepted('scm'), type: 'serverChanMax' };
+  const started = beginDelivery(initial, [scm], 'test');
+  const finished = finishDelivery(started, 1, [scm], 'test', 10);
+  expect(finished.manual.has(channelKey(scm))).toBe(true);
+  // Changing only non-secret metadata preserves the slot.
+  expect(reconcileTests(finished, makeSettings(keyA), makeSettings(keyA)).manual.has(channelKey(scm))).toBe(true);
+  // Editing sendKey revokes it immediately, even if reverted later (A -> B -> A).
+  const afterEdit = reconcileTests(finished, makeSettings(keyA), makeSettings(keyB));
+  expect(afterEdit.manual.has(channelKey(scm))).toBe(false);
+  const afterRevert = reconcileTests(afterEdit, makeSettings(keyB), makeSettings(keyA));
+  expect(afterRevert.manual.has(channelKey(scm))).toBe(false);
+  // A late response to A cannot revalidate a reverted draft either.
+  const editedWhileSending = reconcileTests(started, makeSettings(keyA), makeSettings(keyB));
+  const revertedWhileSending = reconcileTests(editedWhileSending, makeSettings(keyB), makeSettings(keyA));
+  const late = finishDelivery(revertedWhileSending, 1, [scm], 'test', 10);
+  expect(late.manual.has(channelKey(scm))).toBe(false);
 });

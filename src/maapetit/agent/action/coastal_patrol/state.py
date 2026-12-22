@@ -1,0 +1,39 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+from maapetit.agent.coastal_vision import COAST_RED_LINE_ROI
+from maapetit.agent.fishing_shared import CastReelPolicy, FishingModeConfig
+
+
+@dataclass
+class _WalkClock:
+    elapsed: float = 0.0
+
+    def advance(self, dt: float) -> None:
+        self.elapsed += dt
+
+
+_COASTAL_CAST_REEL_POLICY = CastReelPolicy(
+    unconfirmed_cast_log_fmt="第 {cast_idx} 次抛竿未确认入水，恢复巡逻。",
+    escaped_retract_log_fmt="第 {cast_idx} 竿落点附近鱼影已游走，提前收竿重寻。",
+    incomplete_reel_log_fmt="第 {cast_idx} 竿收线未完成（{reel_outcome}），恢复巡逻。",
+    red_line_bounds=COAST_RED_LINE_ROI,
+)
+
+
+@dataclass(frozen=True)
+class _AimCancelled:
+    pass
+
+
+@dataclass(frozen=True)
+class _CastLoopStop:
+    stop_reason: str
+
+
+@dataclass(frozen=True)
+class _CastTargetLost:
+    pass
+
+
+_COASTAL_MODE_CONFIG = FishingModeConfig(mode_label="海岸巡逻钓鱼")

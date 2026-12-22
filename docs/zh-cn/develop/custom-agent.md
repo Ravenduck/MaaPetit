@@ -8,6 +8,8 @@ MaaPetit 的自动化任务由「JSON 入口声明 + Python 自定义动作/识�
 
 ### 第一步：在 `action/` 编写动作类
 
+步骤多、要反复看画面核对的任务，可以改用分层写法，见下文「步骤多的任务：参考分层框架」。
+
 在 `action/` 下新建模块（或并入职责相近的现有模块，例如领奖类逻辑统一放在 `action/claim_tasks.py`），继承 `CustomAction` 并使用 `maapetit.agent.registration` 提供的 `@agent_action` 装饰器注册名称。
 
 自定义动作统一使用 `maapetit.<snake_case>` 命名空间：
@@ -167,6 +169,26 @@ import maapetit.agent.recognition.demo_badge
 2. 在 `resource/i18n/zh_cn.json` 与 `resource/i18n/en_us.json` 中同步补齐所有新增的 `$` 键（`task.claim_demo.label`、`task.claim_demo.description`、`option.Demo_MaxRetries.*`）。遗漏任一语种都会导致 `tests/test_i18n_integrity.py` 单测失败。
 3. 若该任务尚处于实验调测阶段、需要人工预先摆好特定游戏场景，请将其 `group` 设为 `["developer"]` 并加上 `"developer_only": true`，避免误暴露给普通用户或 MCP 自动配置工具。
 
+## 步骤多的任务：参考分层框架
+
+`src/maapetit/agent/next/` 是智能体的分层框架，重构版的料理扫描、自动做菜和自动探索在上面实现。它把「看画面」「操作」「决定做什么」分开，游戏改了界面只用改识别，流程可以脱离游戏测试。这套写法不强制，简单的任务照上面的步骤写在 `action/` 里就行。
+
+| 层 | 放什么 | 例子（扫描料理库存） |
+| --- | --- | --- |
+| 组装入口 `wiring` | 注册任务，构造下面各层并传给 L4，不写逻辑 | `wiring/cooking_inventory_scan.py` |
+| L4 功能 | 任务流程和策略：先做什么、何时跳过或停止、写哪些记录 | `l4/cooking_inventory_scan.py` |
+| L3 宏 | 一段多步操作，返回做完或失败的原因 | `l3/cooking.py` |
+| L2 识别 | 从一帧画面读出内容，以及对着画面操作单个控件 | `l2/cooking_inventory.py` |
+| L1 基本操作 | 截图、点击、拖动、按键、等待，各任务共用 | `l1/ops.py` |
+
+写的时候注意：
+
+- 每层只导入本层和下一层，只有 L1 接触 `Runtime`。`tests/test_next_layers.py` 会检查，导入错了测试会失败。
+- 上面的第一步换成在 `l2`、`l3`、`l4` 里写代码，再在 `wiring/` 加一个注册任务的模块；第三步在 `main.py` 里导入这个 `wiring` 模块。其余步骤不变。
+- 测试 L3 和 L4 时用假的下一层，不需要游戏，例子见 `tests/test_cooking_auto_cook_next.py`。
+
+完整的约束和各层分工见 [料理功能统一框架](cooking-framework.md#架构)。
+
 ## 运行期工程规范
 
 ### 1. 遵守 `task_control` 协同暂停与停止信号
@@ -189,16 +211,26 @@ import maapetit.agent.recognition.demo_badge
 - **逻辑按键优先**：打开手机、地图、背包、交互、跳跃和对话推进时，统一调用 `runtime.press_key("phone")`、`"map"`、`"backpack"`、`"interact"`、`"skip"` 等逻辑动作或读取 `game_keys.py`，不要将默认键 `'m'`、`'e'`、`'f'` 硬编码进业务逻辑。
 - **分辨率与视口基准**：`petit_windows` 控制器的 `display_short_side` 为 `720`。在 `Windowed16x9` 下截图尺寸固定为 `1280x720`；在 `Fullscreen16x10` 下截图保留原生分辨率（如 `1920x1200` 或 `2560x1600`）。计算 HUD 裁剪框或点击点时，应使用 `game_view.py` 提供的视口换算工具或基于 `frame.shape` 按锚点比例映射，不要在代码里假定帧高度永远等于 `720`。
 
-### 4. 复用 `navigation/` 五模块
+### 4. 复用 `navigation/` 六模块
 
 涉及 3D 场景跑图或相机旋转时，直接复用 `navigation/` 下的既有组件，不要重复造轮子：
 
 - 目标信标视觉追踪使用 `beacon_nav.py` 与 `controller.py`。
 - 野外或海岸方位迷失时调用 `map_return.py` 的 `M` 地图多环定位与方位解算。
 - 大角度掉头使用 `smooth_turn.py` 的 S-curve 平滑转镜伺服（该模块保持零 `cv2`/`numpy` 依赖，便于纯逻辑单测）。
+- 鱼塘贴岸巡逻可选用 `water_edge.py` 规划贴岸路线，由 `inland_lake_fishing.py` 的寻路策略调用，默认仍使用白线规划。
 
 ### 5. 调用 `ort_ctypes` 推理与诊断图脱敏约定
 
 - **零新增推理依赖**：Python 运行包不打包 `onnxruntime`、`torch` 或 `onnx` wheel。加载和运行 `.onnx` 模型统一调用 `ort_ctypes.py`（自动探测并绑定 `maafw/onnxruntime_maa.dll`）。
 - **并发与回退保护**：跨函数缓存模型实例时须配合 `threading.Lock`，在锁内检查会话实例是否为 `None` 后再执行推理，并处理非 Windows 开发机或 DLL 缺失时的 `cv2.dnn` 回退或明确报错（可参考 `coastal_ai.py` 与 `tests/test_coastal_ai.py`）。
 - **UID 遮黑红线**：在动作中保存任何调试截图或采样帧前，必须先通过 `diagnostics.diagnostic_image(frame, full_frame=True)` 遮黑画面右下角 UID 区域，禁止直接把原始游戏帧写入磁盘或上报队列。
+
+### 6. 复用 `game_audio` 采集游戏音频
+
+需要听游戏声音的任务统一使用 `game_audio.py` 的 `GameAudioCapture`，不要另写 WASAPI 采集代码：
+
+- 用 `window_process_id(hwnd)` 传入游戏窗口所属的进程，优先只录游戏本身；拿不到进程或系统不支持时组件会回退到系统回环。
+- 用 `with GameAudioCapture(...)` 或在动作的 `finally` 中调用 `stop()` 释放音频设备；读块用 `reader.read(timeout=0.05)`，等待粒度满足停止信号的响应要求。
+- 读块循环同时检查 `capture.running` 与停止信号。采集中断不会抛异常，原因在 `capture.error` 中，请写入任务日志。
+- 识别计算放在动作自己的线程里，采集线程只负责切块。时间戳语义、性能与隐私边界见 [游戏音频采集](game-audio.md)。

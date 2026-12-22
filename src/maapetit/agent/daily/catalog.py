@@ -6,12 +6,19 @@ from dataclasses import dataclass
 import re
 from typing import Any, Literal
 
+from maapetit.agent.zh_text import normalize_zh_ocr
+
 
 @dataclass(frozen=True)
 class ModuleResult:
     label: str
-    status: str  # "done" | "skipped" | "not_found" | "failed"
+    status: str  # "done" | "skipped" | "not_found" | "failed" | "stopped"
     summary: str
+
+
+def stopped_module_result(label: str) -> ModuleResult:
+    """Build a consistent non-completed result when a module exits early on stop."""
+    return ModuleResult(label, "stopped", "检测到停止请求，已提前结束")
 
 
 # Daily limits & price reset clocks (BStoreGoodsPriceCfg, BCropTradingLimitCfg, etc.)
@@ -253,7 +260,7 @@ DEFAULT_DIALOGUE_CHOICE_BLACKLIST: tuple[str, ...] = (
 
 
 def _compact_resident_text(text: str) -> str:
-    return "".join(str(text or "").split())
+    return "".join(normalize_zh_ocr(str(text or "")).split())
 
 
 def resident_name_matches_text(text: str, candidate: str) -> bool:
@@ -455,16 +462,18 @@ DAILY_MISSION_ROUTES: dict[str, str] = {
 
 def classify_daily_mission(title: str) -> str | None:
     """Return automation tier ('A'/'B'/'C'/'D') if title matches a known daily mission."""
+    normalized = normalize_zh_ocr(title)
     for tier, names in DAILY_MISSION_TIERS.items():
         for name in names:
-            if name in title:
+            if name in normalized:
                 return tier
     return None
 
 
 def route_for_daily_mission(title: str) -> str | None:
     """Return target MaaPetit handler key for an automatable rotating daily mission."""
+    normalized = normalize_zh_ocr(title)
     for name, route in DAILY_MISSION_ROUTES.items():
-        if name in title:
+        if name in normalized:
             return route
     return None

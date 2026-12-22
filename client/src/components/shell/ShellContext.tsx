@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -12,6 +13,7 @@ import { useAppStore } from '@/stores/appStore';
 import type { PageView } from '@/stores/types';
 import type { CropWorkbenchTab } from '@/components/CropWorkbenchModal';
 import type { FlowerColorId, FlowerFamilyId } from '@/utils/flowerHybrid';
+import { useMediaQuery } from '@/hooks/useIsMobile';
 
 export interface FlowerJumpTarget {
   family: FlowerFamilyId;
@@ -48,18 +50,9 @@ export interface ShellContextValue {
   connectAnchorRef: RefObject<HTMLButtonElement | null>;
   activeConnectAnchorEl: HTMLElement | null;
 
-  /** Narrow desktop temporary expanded sidebar overlay. */
-  sidebarExpandedOverlay: boolean;
-  setSidebarExpandedOverlay: (open: boolean) => void;
-
-  /** Desktop navigation rail collapsed state (shared by sidebar and status bar). */
+  /** Navigation rail collapsed state; manual toggles stay until the window crosses the breakpoint. */
   sidebarCollapsed: boolean;
   toggleSidebarCollapsed: () => void;
-
-  /** Mobile (<768px) slide-out navigation drawer state. */
-  mobileDrawerOpen: boolean;
-  setMobileDrawerOpen: (open: boolean) => void;
-  toggleMobileDrawer: () => void;
 
   /** Add-task panel open state shared between Toolbar host and main workspace. */
   showAddTaskPanel: boolean;
@@ -102,6 +95,10 @@ export interface ShellContextValue {
   popBackEntry: () => void;
   clearBackStack: () => void;
   aggregatorInitialPanel: 'channel' | SubscriptionPanel;
+  /** Search the aggregator's shop channel starts with once (a 格连商店 seed from the flower handbook). */
+  aggregatorInitialSearch: string;
+  openAggregatorSearch: (query: string) => void;
+  clearAggregatorInitialSearch: () => void;
   navigateRootPage: (page: PageView, panel?: SubscriptionPanel) => void;
 
   /** Persistent portal slots for unique Toolbar & ConnectionPanel hosts. */
@@ -112,6 +109,13 @@ export interface ShellContextValue {
 }
 
 const ShellContext = createContext<ShellContextValue | null>(null);
+
+/**
+ * Shared 1080px header breakpoint: the inline navigation rail automatically collapses below
+ * 1080px. Width only selects this initial state; it never changes the rail's presentation or
+ * the seam toggle's visibility.
+ */
+export const NAV_AUTO_COLLAPSE_QUERY = '(max-width: 1079px)';
 
 export interface ShellProviderProps {
   showAddTaskPanel: boolean;
@@ -132,9 +136,13 @@ export function ShellProvider({
   const [logsOpen, setLogsOpen] = useState(false);
   const [connectPopoverOpen, setConnectPopoverOpen] = useState(false);
   const [activeConnectAnchorEl, setActiveConnectAnchorEl] = useState<HTMLElement | null>(null);
-  const [sidebarExpandedOverlay, setSidebarExpandedOverlay] = useState(false);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const autoCollapsed = useMediaQuery(NAV_AUTO_COLLAPSE_QUERY);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(autoCollapsed);
+  // Crossing the breakpoint reasserts the width-driven state. Manual toggles on the same side
+  // keep working because this effect does not depend on them.
+  useEffect(() => {
+    setSidebarCollapsed(autoCollapsed);
+  }, [autoCollapsed]);
 
   const [cropInitialTab, setCropInitialTab] = useState<CropWorkbenchTab>('handbook');
   const [cropJumpSeq, setCropJumpSeq] = useState(0);
@@ -172,8 +180,10 @@ export function ShellProvider({
   }, []);
 
   const toggleLogs = useCallback(() => setLogsOpen((prev) => !prev), []);
-  const toggleSidebarCollapsed = useCallback(() => setSidebarCollapsed((prev) => !prev), []);
-  const toggleMobileDrawer = useCallback(() => setMobileDrawerOpen((prev) => !prev), []);
+  const toggleSidebarCollapsed = useCallback(
+    () => setSidebarCollapsed((prev) => !prev),
+    [],
+  );
   const toggleConnectPopover = useCallback((anchor?: HTMLElement | null) => {
     const next = !connectPopoverOpenRef.current;
     connectPopoverOpenRef.current = next;
@@ -215,9 +225,12 @@ export function ShellProvider({
   }, [setCurrentPage]);
 
   const [aggregatorInitialPanel, setAggregatorInitialPanel] = useState<'channel' | SubscriptionPanel>('channel');
+  const [aggregatorInitialSearch, setAggregatorInitialSearch] = useState('');
+  const clearAggregatorInitialSearch = useCallback(() => setAggregatorInitialSearch(''), []);
   const navigateRootPage = useCallback(
     (page: PageView, panel?: SubscriptionPanel) => {
       setAggregatorInitialPanel(panel ?? 'channel');
+      setAggregatorInitialSearch('');
       backStackRef.current = [];
       setBackStack([]);
       setFlowerJumpTarget(null);
@@ -225,10 +238,17 @@ export function ShellProvider({
       setNeighborJumpId(null);
       setCreatureJumpId(null);
       setStarseaJumpTarget(null);
-      setMobileDrawerOpen(false);
       setCurrentPage(page);
     },
     [setCurrentPage],
+  );
+
+  const openAggregatorSearch = useCallback(
+    (query: string) => {
+      navigateRootPage('aggregator');
+      setAggregatorInitialSearch(query);
+    },
+    [navigateRootPage],
   );
 
   const openCropPage = useCallback(
@@ -310,13 +330,8 @@ export function ShellProvider({
       toggleConnectPopover,
       connectAnchorRef,
       activeConnectAnchorEl,
-      sidebarExpandedOverlay,
-      setSidebarExpandedOverlay,
       sidebarCollapsed,
       toggleSidebarCollapsed,
-      mobileDrawerOpen,
-      setMobileDrawerOpen,
-      toggleMobileDrawer,
       showAddTaskPanel,
       setShowAddTaskPanel,
       toggleAddTaskPanel,
@@ -348,6 +363,9 @@ export function ShellProvider({
       popBackEntry,
       clearBackStack,
       aggregatorInitialPanel,
+      aggregatorInitialSearch,
+      openAggregatorSearch,
+      clearAggregatorInitialSearch,
       navigateRootPage,
       toolbarSlotEl,
       setToolbarSlotEl,
@@ -363,11 +381,8 @@ export function ShellProvider({
       connectPopoverOpen,
       toggleConnectPopover,
       activeConnectAnchorEl,
-      sidebarExpandedOverlay,
       sidebarCollapsed,
       toggleSidebarCollapsed,
-      mobileDrawerOpen,
-      toggleMobileDrawer,
       showAddTaskPanel,
       setShowAddTaskPanel,
       toggleAddTaskPanel,
@@ -399,6 +414,9 @@ export function ShellProvider({
       popBackEntry,
       clearBackStack,
       aggregatorInitialPanel,
+      aggregatorInitialSearch,
+      openAggregatorSearch,
+      clearAggregatorInitialSearch,
       navigateRootPage,
       toolbarSlotEl,
       connectionSlotEl,

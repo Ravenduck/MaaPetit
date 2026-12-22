@@ -4,7 +4,7 @@
  * 友邻手册里看到「最喜爱 / 喜欢」的料理时，用户真正想知道的往往是「这菜怎么做」。
  * 直接跳到烹饪工作台会销毁友邻手册这个 modal，回来后还要重新找人和滚动（#357），
  * 所以这里做一张原地弹出的小卡：食材槽 / 厨具 / 体力 / Buff 一次看全，
- * 真要深究再通过底部按钮进入烹饪工作台。
+ * 底部可以直接「+自动做菜」，真要深究再进入烹饪工作台；关闭用右上角的 ×。
  */
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -21,6 +21,8 @@ import {
   type IngredientSlot,
 } from '@/utils/cuisineRecipes';
 import { ModalPortal, useModalFocusTrap } from '../ui/Modal';
+import { PlanButton } from '../CookingAutoCookPanel';
+import { plannable } from '@/utils/cookingAutoCookPlan';
 import { HandbookItemIcon } from './HandbookItemIcon';
 
 interface Props {
@@ -34,7 +36,7 @@ interface Props {
 const chip = 'inline-flex items-center gap-1 rounded-md bg-bg-tertiary px-2 py-0.5 text-xs text-text-primary';
 
 export function RecipePeekCard({ recipeId, onClose, onOpenWorkbench }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
   const open = Boolean(recipeId);
   useModalFocusTrap({ active: open, containerRef: dialog, onEscape: onClose });
@@ -45,7 +47,7 @@ export function RecipePeekCard({ recipeId, onClose, onOpenWorkbench }: Props) {
   const name = getRecipeName(recipe);
   // cookingDetails is keyed by the Chinese recipe name; only show the English name as a caption when it adds info.
   const enName = cookingDetails[recipe.name]?.enName;
-  const caption = enName && enName !== name ? enName : undefined;
+  const caption = (i18n.language || '').toLowerCase().startsWith('zh') && enName && enName !== name ? enName : undefined;
 
   const qualitySuffix = (slot: IngredientSlot) =>
     slot.quality === 'purple'
@@ -124,18 +126,18 @@ export function RecipePeekCard({ recipeId, onClose, onOpenWorkbench }: Props) {
             </div>
           )}
 
-          {onOpenWorkbench && (
-            <div className="flex justify-end gap-2 border-t border-border/60 pt-3">
-              <button type="button" onClick={onClose} className="rounded-lg border border-border bg-bg-primary px-3 py-1.5 text-sm hover:border-accent/60">
-                {t('handbook.close')}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenWorkbench(recipe.id)}
-                className="rounded-lg border border-accent/50 bg-accent/15 px-3 py-1.5 text-sm font-medium hover:bg-accent/25"
-              >
-                {t('handbook.recipePeekOpen')}
-              </button>
+          {(onOpenWorkbench || plannable(recipe)) && (
+            <div className="flex items-center justify-between gap-2 border-t border-border/60 pt-3" data-recipe-peek-actions>
+              <PlanButton recipe={recipe} />
+              {onOpenWorkbench && (
+                <button
+                  type="button"
+                  onClick={() => onOpenWorkbench(recipe.id)}
+                  className="mp-btn mp-btn-sm ml-auto"
+                >
+                  {t('handbook.recipePeekOpen')}
+                </button>
+              )}
             </div>
           )}
         </div>

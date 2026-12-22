@@ -1,17 +1,18 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
-from typing import TYPE_CHECKING, Callable, Generator, Iterable, Sequence
+from typing import TYPE_CHECKING, Callable, Generator, Iterable, Iterator, Literal, Sequence
 
 import cv2
 
 from maa.define import OCRResult, RecognitionDetail, Rect
 
+from maapetit.agent import video_annotations
 from maapetit.agent.diagnostics import FailureEvidence
 from maapetit.agent.time_budget import timed as _budget_timed
-from maapetit.agent.img_types import Frame
+from maapetit.agent.img_types import Frame, OCRHit as OCRHit
 from maapetit.agent.game_keys import DEFAULTS, GameKeys, parse_key
 from maapetit.agent.daily.input_variation import point_in_box, post_action_delay, swipe_duration_ms
 from maapetit.agent.game_view import (
@@ -23,8 +24,10 @@ from maapetit.agent.game_view import (
 )
 from maapetit.agent.message_log import write_message
 from maapetit.agent.model_metrics import run_with_metrics
-from maapetit.agent.navigation.controller import ForegroundInput, adapt_controller, create_foreground_input, scroll_controller, swipe_controller
-from maapetit.agent.task_control import active_session, task_time
+from maapetit.agent.navigation.controller import ForegroundInput, Win32ForegroundInput, adapt_controller, create_foreground_input, scroll_controller, swipe_controller
+from maapetit.agent.navigation.models import NavigationError
+from maapetit.agent.task_control import TaskStopped, active_session, task_time
+from maapetit.agent.zh_text import normalize_zh_ocr, zh_text_matches
 from maapetit.paths import app_root
 
 if TYPE_CHECKING:
@@ -34,18 +37,6 @@ ROOT = app_root()
 RESOURCE = ROOT / "resource"
 FULL_ROI = (0, 0, 1280, 720)
 _FOOD_TAP_S = 0.032
-
-
-@dataclass(frozen=True)
-class OCRHit:
-    text: str
-    box: tuple[int, int, int, int]
-    score: float = 1.0
-
-    @property
-    def center(self) -> tuple[int, int]:
-        x, y, w, h = self.box
-        return (x + w // 2, y + h // 2)
 
 
 def _normalize_box(box: Rect | Sequence[int] | None) -> tuple[int, int, int, int] | None:
@@ -97,7 +88,7 @@ def _extract_ocr_hits(detail: RecognitionDetail | None, *, unfiltered: bool = Fa
                 text = item.text.strip()
                 box = _normalize_box(item.box)
                 if text and box and box[2] > 0 and box[3] > 0:
-                    hits.append(OCRHit(text=text, box=box, score=float(item.score)))
+                    hits.append(OCRHit(text=text, box=box, score=float(item.score), video_score=float(item.score)))
         if hits:
             return hits
     if unfiltered:
@@ -108,7 +99,7 @@ def _extract_ocr_hits(detail: RecognitionDetail | None, *, unfiltered: bool = Fa
         text = best.text.strip()
         box = _normalize_box(best.box)
         if text and box and box[2] > 0 and box[3] > 0:
-            hits.append(OCRHit(text=text, box=box, score=float(best.score)))
+            hits.append(OCRHit(text=text, box=box, score=float(best.score), video_score=float(best.score)))
             return hits
     raw = detail.raw_detail
     if isinstance(raw, dict):
@@ -122,7 +113,9 @@ def _extract_ocr_hits(detail: RecognitionDetail | None, *, unfiltered: bool = Fa
                     box = _normalize_box(item.get("box"))
                     score = float(item.get("score", 1.0) or 1.0)
                     if isinstance(text, str) and text.strip() and box and box[2] > 0 and box[3] > 0:
-                        hits.append(OCRHit(text=text.strip(), box=box, score=score))
+                        raw_score = item.get("score")
+                        measured = score if raw_score else 0.0 if raw_score == 0 else None
+                        hits.append(OCRHit(text=text.strip(), box=box, score=score, video_score=measured))
                 if hits:
                     return hits
     return hits
@@ -164,7 +157,24 @@ def capture_original_frame(controller: Controller | None, reference: Frame) -> F
     return raw
 
 
+@dataclass
+class PopupCooldowns:
+    failure_times: dict[tuple[str, str], float] = field(default_factory=dict)
+    retry_after: dict[str, float] = field(default_factory=dict)
+
+
+def _wheel_tick(runtime: Runtime, adapter: Win32ForegroundInput, x: int, y: int, dy: int) -> bool:
+    point = runtime.cursor_position()
+    if runtime.stopped or point is None or max(abs(point[0] - x), abs(point[1] - y)) > 5:
+        return False
+    if not adapter.wheel_tick(dy):
+        return False
+    video_annotations.publish_input(video_annotations.Input.SCROLL, dy, (x, y))
+    return True
+
+
 class Runtime:
+    retry_empty_capture = False
     display_profile = DisplayProfile.WINDOWED
     frame_viewport: GameViewport | None = None
     _viewport_generation: int | None = None
@@ -186,6 +196,7 @@ class Runtime:
             self.controller.stopped = lambda: self.stopped
         self.game_keys = GameKeys(context)
         self._evidence = session.evidence if session else FailureEvidence()
+        self.popup_cooldowns = PopupCooldowns()
         self._input: ForegroundInput | None = None
         from .ui import GameUI
         self.ui = GameUI(self)
@@ -196,6 +207,10 @@ class Runtime:
         if session is not None:
             return session.stopped()
         return bool(self.context.tasker.stopping)
+
+    def check_stopped(self) -> None:
+        if self.stopped:
+            raise TaskStopped("任务已停止。")
 
     def _sync_session_background(self) -> None:
         session = active_session()
@@ -231,7 +246,10 @@ class Runtime:
             self._sync_session_background()
             task_time.sleep(seconds)
 
-    def log(self, text: str, *, detail: bool = False, after_stop: bool = False) -> None:
+    def log(
+        self, text: str, *, detail: bool = False, after_stop: bool = False,
+        kind: Literal["progress", "waiting_response", "success", "failure"] | None = None,
+    ) -> None:
         stopped = self.stopped
         display = None if detail or (stopped and not after_stop) else text
         saved = write_message(text, display)
@@ -240,9 +258,11 @@ class Runtime:
             if display:
                 print(display, flush=True)
         elif display or not saved:
+            content = display if saved else text
+            focus = {"content": content, "kind": kind} if kind else content
             self.context.run_task(
                 "MaaPetit_Daily_Message",
-                {"MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": display if saved else text}}},
+                {"MaaPetit_Daily_Message": {"focus": {"Node.Action.Starting": focus}}},
             )
 
     def capture(self, *, stop_on_bad_frame: bool = True) -> Frame:
@@ -258,6 +278,14 @@ class Runtime:
         job = self.controller.post_screencap()
         job.wait()
         frame = self.controller.cached_image if job.succeeded else None
+        # FramePool can briefly return an empty frame. Retry before parse_frame
+        # triggers the session safety stop, never reusing a failed job's cache.
+        if self.retry_empty_capture and (frame is None or frame.size == 0):
+            self.sleep(0.05)
+            self._foreground_guard()
+            job = self.controller.post_screencap()
+            job.wait()
+            frame = self.controller.cached_image if job.succeeded else None
         if session is not None and stop_on_bad_frame:
             viewport, valid_frame = session.parse_frame(frame)
         else:
@@ -266,9 +294,17 @@ class Runtime:
         generation = session.generation if session is not None else None
         if session is not None:
             session.evidence.remember_frame(normalized, generation)
+        video_annotations.publish("keys", self._held_inputs())
         self.frame_viewport = viewport
         self._viewport_generation = generation
         return normalized
+
+    def _held_inputs(self) -> Iterator[tuple[int, int]]:
+        """Keys (kind 0) and mouse buttons (kind 1) held right now, for the task video."""
+        adapter = getattr(self, "_input", None)
+        if adapter is not None:
+            yield from ((0, code) for code in sorted(getattr(adapter, "held", ())))
+            yield from ((1, button) for button in sorted(getattr(adapter, "buttons", ())))
 
     @property
     def viewport(self) -> GameViewport:
@@ -332,7 +368,10 @@ class Runtime:
     def move(self, x: int, y: int) -> bool:
         self._foreground_guard(require_foreground=True)
         cx, cy = self._input_viewport().to_capture(x, y)
-        return bool(self.controller.post_touch_move(cx, cy).wait().succeeded)
+        succeeded = bool(self.controller.post_touch_move(cx, cy).wait().succeeded)
+        if succeeded:
+            video_annotations.publish_input(video_annotations.Input.MOVE, 0, (x, y))
+        return succeeded
 
     def drag_with_preview(
         self, start: tuple[int, int], preview: Callable[[], bool], *, cancel_key: str,
@@ -394,6 +433,31 @@ class Runtime:
         w, h = viewport.frame_size
         return viewport.to_reference(round(point.x*w/rect.right), round(point.y*h/rect.bottom))
 
+    @contextmanager
+    def foreground_click(self, x: int, y: int) -> Generator[None, None, None]:
+        """Process an already captured frame while the controller completes one click."""
+        self._foreground_guard(require_foreground=True)
+        self.check_stopped()
+        # Maa's default click holds for 50 ms. For feedback-driven controls
+        # submit the release immediately and always drain it, even on stop.
+        cx, cy = self._input_viewport().to_capture(x, y)
+        try:
+            if not self.controller.post_touch_down(cx, cy).wait().succeeded:
+                raise NavigationError("无法按下鼠标")
+        except BaseException:
+            self.controller.post_touch_up().wait()
+            raise
+        release = self.controller.post_touch_up()
+        try:
+            yield
+        finally:
+            succeeded = release.wait().succeeded
+            if succeeded:
+                video_annotations.publish("click", [(x, y)])
+        self.check_stopped()
+        if not succeeded:
+            raise NavigationError("前台点击失败")
+
     def click(self, x: int, y: int, *, post_delay: float = 0.45, hold_alt: bool = False) -> bool:
         self._foreground_guard()
         viewport = self._input_viewport()
@@ -406,12 +470,15 @@ class Runtime:
             )
         elif hold_alt:
             binding = self.game_keys.get("cursor")
-            alt_vk = int(binding.code) if binding.kind != "mouse" else 0x12
+            from maapetit.agent.mac.controller import MacController
+            cursor_vk = int(binding.code) if binding.kind != "mouse" else 0x12
+            if isinstance(self.controller, MacController):
+                cursor_vk = self.controller.cursor_modifier(cursor_vk)
             key_down_attempted = False
             raised = False
             try:
                 key_down_attempted = True
-                self.controller.post_key_down(alt_vk).wait()
+                self.controller.post_key_down(cursor_vk).wait()
                 self.sleep(0.08)
                 succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
                 self.sleep(0.03)
@@ -421,19 +488,24 @@ class Runtime:
             finally:
                 if key_down_attempted:
                     try:
-                        self.controller.post_key_up(alt_vk).wait()
+                        self.controller.post_key_up(cursor_vk).wait()
                     except Exception:
                         if not raised:
                             raise
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded:
+            video_annotations.publish("click", [(x, y)])
         if succeeded and post_delay > 0:
             self.sleep(post_action_delay(post_delay))
         return succeeded
 
     def click_box(self, box: tuple[int, int, int, int], *, post_delay: float = 0.45) -> bool:
         point = point_in_box(box)
-        return point is not None and self.click(*point, post_delay=post_delay)
+        if point is None:
+            return False
+        video_annotations.publish("selection", [box])
+        return self.click(*point, post_delay=post_delay)
 
     def click_panel(self, x: int, y: int, *, post_delay: float = 0.45) -> bool:
         """Click a hard-coded reference point that lives in the centred 16:9 panel band.
@@ -465,6 +537,8 @@ class Runtime:
             )
         else:
             succeeded = bool(self.controller.post_click(cx, cy).wait().succeeded)
+        if succeeded:
+            video_annotations.publish("click", [viewport.to_reference(cx, cy)])
         if succeeded and post_delay > 0:
             self.sleep(post_action_delay(post_delay))
         return succeeded
@@ -511,11 +585,15 @@ class Runtime:
                     contact=contact,
                     duration_ms=duration_ms,
                     end_hold_ms=max(0, int(end_hold_ms)),
+                    frame_size=viewport.frame_size,
                     stopped=lambda: self.stopped,
                     ready=(adapter.poll_input_focus if adapter is not None else None),
                     release_fallback=(lambda: adapter.force_release_mouse(contact)) if adapter is not None else None,
                 )
             )
+        if succeeded:
+            video_annotations.publish("path", [(x1, y1), (x2, y2)])
+            video_annotations.publish_input(video_annotations.Input.SWIPE, duration_ms)
         if succeeded and post_delay > 0:
             self.sleep(post_action_delay(post_delay))
         return succeeded
@@ -529,13 +607,18 @@ class Runtime:
             return False
         self.sleep(.1)
         for _ in range(steps):
-            point = self.cursor_position()
-            if self.stopped or point is None or max(abs(point[0] - x), abs(point[1] - y)) > 5:
-                return False
-            if not adapter.wheel_tick(dy):
+            if not _wheel_tick(self, adapter, x, y, dy):
                 return False
             self.sleep(.075)
         return True
+
+    def scroll_hovered(self, x: int, y: int, *, dy: int) -> bool:
+        """Send one wheel event without moving or sleeping. Verify focus and pointer first."""
+        from maapetit.agent.navigation.controller import Win32ForegroundInput
+
+        self._foreground_guard(require_foreground=True)
+        adapter = self._foreground_input()
+        return isinstance(adapter, Win32ForegroundInput) and _wheel_tick(self, adapter, x, y, dy)
 
     def scroll(
         self,
@@ -579,10 +662,13 @@ class Runtime:
                     int(dy),
                     steps=max(1, int(steps)),
                     step_interval=float(step_interval),
+                    frame_size=viewport.frame_size,
                     stopped=lambda: self.stopped,
                     ready=(adapter.poll_input_focus if adapter is not None else None),
                 )
             )
+        if succeeded:
+            video_annotations.publish_input(video_annotations.Input.SCROLL, dy or dx, (x, y))
         if succeeded and post_delay > 0:
             self.sleep(post_action_delay(post_delay))
         return succeeded
@@ -594,6 +680,11 @@ class Runtime:
             return self._foreground_input().click_window_key(code, seconds=_FOOD_TAP_S)
         # 两次异步提交之间的延时不等于实际按键时长。让控制器在同一操作内完成短按。
         return bool(self.controller.post_click_key(code).wait().succeeded)
+
+    def input_character(self, char: str) -> bool:
+        self._foreground_guard(require_foreground=True)
+        adapter = self._foreground_input()
+        return isinstance(adapter, Win32ForegroundInput) and adapter.input_character(char)
 
     def press_key(
         self,
@@ -630,6 +721,12 @@ class Runtime:
                 )
             else:
                 succeeded = bool(self.controller.post_click_key(binding.code).wait().succeeded)
+        if succeeded:
+            if isinstance(target, int):
+                video_annotations.publish_input(video_annotations.Input.TAP, target)
+            else:
+                kind = video_annotations.Input.MOUSE if binding.kind == "mouse" else video_annotations.Input.TAP
+                video_annotations.publish_input(kind, binding.code)
         if succeeded and post_delay > 0:
             self.sleep(post_action_delay(post_delay))
         return succeeded
@@ -646,6 +743,8 @@ class Runtime:
         binding = parse_key(target)
         adapter._down(binding)
         try:
+            kind = video_annotations.Input.HOLD_MOUSE if binding.kind == "mouse" else video_annotations.Input.HOLD
+            video_annotations.publish_input(kind, binding.code)
             adapter.wait(duration)
         finally:
             if binding.kind == "mouse":
@@ -670,9 +769,13 @@ class Runtime:
         anchor: str = "auto",
         unfiltered: bool = False,
     ) -> list[OCRHit]:
-        image = self.capture() if frame is None else frame
-        search = self._search_roi(roi, anchor)
-        image, ocr_roi, scale_back = _desquash_ocr_input(image, search, self.capture_horizontal_scale)
+        source = self.capture() if frame is None else frame
+        if anchor == "natural":
+            # Supplied image already has the game's natural pixel proportions.
+            image, ocr_roi, scale_back = source, list(roi), 1.0
+        else:
+            search = self._search_roi(roi, anchor)
+            image, ocr_roi, scale_back = _desquash_ocr_input(source, search, self.capture_horizontal_scale)
         override = {
             "MaaPetit_Daily_OCR": {
                 "roi": ocr_roi,
@@ -686,7 +789,12 @@ class Runtime:
         )
         hits = _extract_ocr_hits(detail, unfiltered=unfiltered)
         if scale_back != 1.0:
-            hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score) for h in hits]
+            hits = [OCRHit(h.text, _rescale_box(h.box, scale_back), h.score, h.video_score) for h in hits]
+        if hits:
+            video_annotations.publish_frame_boxes(
+                source, (hit.box for hit in hits), label=video_annotations.Label.OCR,
+                scores=(hit.video_score for hit in hits),
+            )
         return hits
 
     def find_text(
@@ -706,16 +814,16 @@ class Runtime:
         hits = self.ocr(roi=roi, frame=frame, anchor=anchor)
         flags = re.IGNORECASE if ignore_case else 0
         for pattern in pattern_list:
-            if ignore_case and not regex:
-                pattern = pattern.casefold()
             for hit in hits:
                 if regex:
                     if re.search(pattern, hit.text, flags=flags):
                         return hit
+                    if not hit.text.isascii():
+                        norm = normalize_zh_ocr(hit.text)
+                        if norm != hit.text and re.search(pattern, norm, flags=flags):
+                            return hit
                     continue
-                text = hit.text.casefold() if ignore_case else hit.text
-                matches = text == pattern if exact else pattern in text
-                if matches:
+                if zh_text_matches(hit.text, pattern, exact=exact, ignore_case=ignore_case):
                     return hit
         return None
 

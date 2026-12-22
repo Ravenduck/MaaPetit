@@ -1,11 +1,31 @@
 """Reusable UI state guards, phone navigation, and reward-claim helpers."""
 from __future__ import annotations
 
-from typing import Sequence
+from contextlib import contextmanager
+from collections.abc import Generator, Sequence
 
+from maapetit.agent import video_annotations
 from maapetit.agent.img_types import Frame
+from maapetit.agent.navigation.models import GameWindowClosed
+from maapetit.agent.task_control import TaskStopped
+from maapetit.agent.zh_text import normalize_zh_ocr
 from .catalog import PHONE_APPS
 from .runtime import FULL_ROI, OCRHit, Runtime
+
+
+@contextmanager
+def ensure_main_hud_on_exit(runtime: Runtime, *, max_escapes: int = 4) -> Generator[None, None, None]:
+    """Return to main HUD on normal exit or recoverable errors, but skip when stopped/closed."""
+    aborted = False
+    try:
+        yield
+    except (TaskStopped, GameWindowClosed):
+        aborted = True
+        raise
+    finally:
+        if not aborted and not runtime.stopped:
+            runtime.ui.ensure_main_hud(max_escapes=max_escapes)
+
 
 EXIT_DIALOG_KEYWORDS = ("退出游戏", "返回登录", "确定退出", "离开游戏")
 CANCEL_KEYWORDS = ("取消", "继续游戏", "返回")
@@ -52,27 +72,34 @@ class GameUI:
     def is_main_hud(self, frame: Frame | None = None) -> bool:
         image = self.runtime.capture() if frame is None else frame
         detail = self.runtime.context.run_recognition("MaaPetit_MainDetected", image)
+        if detail and detail.hit and (box := getattr(detail, "box", None)) is not None:
+            video_annotations.publish_frame_boxes(
+                image, (box,), label=video_annotations.Label.HUD,
+                scores=(getattr(getattr(detail, "best_result", None), "score", None),),
+            )
         return bool(detail and detail.hit)
 
     def is_phone_open(self, frame: Frame | None = None) -> bool:
         hits = self.runtime.ocr(frame=frame)
+        norm_texts = [normalize_zh_ocr(hit.text) for hit in hits]
         matched_apps = set()
         for app_id, labels in PHONE_APPS.items():
-            for hit in hits:
-                if any(label in hit.text for label in labels):
+            for text in norm_texts:
+                if any(label in text for label in labels):
                     matched_apps.add(app_id)
                     break
         # Phone desktop shows multiple App labels simultaneously.
         return len(matched_apps) >= 3
 
     def _dismiss_exit_dialog(self, hits: Sequence[OCRHit]) -> bool:
-        joined = "".join(hit.text for hit in hits)
+        norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
+        joined = "".join(text for text, _ in norm_hits)
         if any(kw in joined for kw in ("重新连接", "网络异常", "网络波动", "请重新登录")):
             return False
-        if any(any(kw in hit.text for kw in EXIT_DIALOG_KEYWORDS) for hit in hits):
+        if any(any(kw in text for kw in EXIT_DIALOG_KEYWORDS) for text, _ in norm_hits):
             for kw in CANCEL_KEYWORDS:
-                for hit in hits:
-                    if kw in hit.text:
+                for text, hit in norm_hits:
+                    if kw in text:
                         self.runtime.click_box(hit.box, post_delay=0.5)
                         return True
             self.runtime.press_key("menu", post_delay=0.5)
@@ -93,12 +120,13 @@ class GameUI:
             if self._dismiss_exit_dialog(hits):
                 dismissed += 1
                 continue
+            norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
             clicked = False
             for kw in keywords:
-                for hit in hits:
-                    if kw in hit.text:
+                for text, hit in norm_hits:
+                    if kw in text:
                         # Avoid clicking makeup sign-in or destructive buttons.
-                        if any(danger in hit.text for danger in ("补签", "购买", "充值", "支付", "续费", "退出")):
+                        if any(danger in text for danger in ("补签", "购买", "充值", "支付", "续费", "退出")):
                             continue
                         if kw in (
                             "点击任意处领取奖励",
@@ -132,6 +160,8 @@ class GameUI:
 
     def ensure_main_hud(self, *, max_escapes: int = 6) -> bool:
         """Attempt to return safely to the overworld main HUD."""
+        if self.runtime.stopped:
+            return False
         if self.is_main_hud():
             return True
         self.dismiss_popups(max_attempts=3, allow_claim=False)
@@ -144,26 +174,36 @@ class GameUI:
             hits = self.runtime.ocr(frame=frame)
             if self._dismiss_exit_dialog(hits):
                 continue
+            if self.runtime.stopped:
+                return False
             self.runtime.press_key("menu", post_delay=0.65)
+            if self.runtime.stopped:
+                return False
             frame_after = self.runtime.capture()
             hits_after = self.runtime.ocr(frame=frame_after)
             if self._dismiss_exit_dialog(hits_after):
                 # Esc opened the exit confirmation dialog: we are already on main HUD.
-                return self.is_main_hud()
+                return False if self.runtime.stopped else self.is_main_hud()
             if self.is_main_hud(frame=frame_after):
                 return True
-        return self.is_main_hud()
+        return False if self.runtime.stopped else self.is_main_hud()
 
     def open_phone(self, *, timeout: float = 4.0) -> bool:
         """Open the in-game mobile phone menu via configured shortcut or HUD OCR."""
+        if self.runtime.stopped:
+            return False
         if self.is_phone_open():
             return True
         # Try configured phone shortcut first.
         self.runtime.press_key("phone", post_delay=0.7)
+        if self.runtime.stopped:
+            return False
         if self.is_phone_open():
             return True
         # Fallback: click HUD text "手机" if visible.
         if self.runtime.click_text(("手机",), post_delay=0.8) is not None:
+            if self.runtime.stopped:
+                return False
             if self.is_phone_open():
                 return True
         # Wait briefly in case of animation delay.
@@ -184,20 +224,30 @@ class GameUI:
         post_delay: float = 0.9,
     ) -> bool:
         """Open a phone App by its canonical catalog ID."""
+        if self.runtime.stopped:
+            return False
         labels = tuple(PHONE_APPS.get(app_id, ())) + tuple(extra_aliases)
         if not labels:
             raise ValueError(f"未知手机应用标识：{app_id}")
         # Check if already on HUD shortcut before opening phone (some apps have direct HUD icons).
         if not self.is_phone_open():
+            if self.runtime.stopped:
+                return False
             if self.runtime.click_text(labels, post_delay=post_delay) is not None:
                 return True
             if not self.open_phone():
                 return False
+        if self.runtime.stopped:
+            return False
         hit = self.runtime.click_text(labels, post_delay=post_delay)
         if hit is not None:
             return True
+        if self.runtime.stopped:
+            return False
         # Phone desktop may have a second page; try one horizontal swipe.
         self.runtime.swipe(960, 360, 320, 360, duration_ms=350, end_hold_ms=0, post_delay=0.6)
+        if self.runtime.stopped:
+            return False
         return self.runtime.click_text(labels, post_delay=post_delay) is not None
 
     def close_page(self, steps: int = 1) -> None:
@@ -225,12 +275,14 @@ class GameUI:
                 break
             frame = self.runtime.capture()
             hits = self.runtime.ocr(roi=roi, frame=frame)
+            norm_hits = [(normalize_zh_ocr(hit.text), hit) for hit in hits]
             target: OCRHit | None = None
             for kw in keywords:
-                for hit in hits:
-                    if kw not in hit.text:
+                norm_kw = normalize_zh_ocr(kw)
+                for text, hit in norm_hits:
+                    if norm_kw not in text:
                         continue
-                    if any(bad in hit.text for bad in forbid_keywords):
+                    if any(normalize_zh_ocr(bad) in text for bad in forbid_keywords):
                         continue
                     target = hit
                     break

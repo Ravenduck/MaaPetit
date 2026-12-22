@@ -16,10 +16,13 @@ from maapetit.agent import ui_overlays as overlays
 from maapetit.agent import fishing_shared as fs_mod
 from maapetit.agent import fishing_vision as fv_mod
 from maapetit.agent.stamina import engine as food_mod
-from maapetit.agent.food_vision import FoodStatus, VK_Z, perform_safe_eat
+from maapetit.agent.stamina.recovery import RecoveryGuard
+from maapetit.agent.stamina.engine import perform_safe_eat
+from maapetit.agent.stamina.vision import FoodStatus, VK_Z
 from maapetit.agent.game_keys import Binding
 from maapetit.agent.game_view import DisplayProfile
 from maapetit.agent.navigation import controller as nav_ctrl
+from tests._fishing_fakes import FakeFishingVision, FakeFoodVision, FakeForegroundInput, FakeRuntime
 
 
 class _ClockRuntime:
@@ -60,8 +63,6 @@ class _MapFoodVision:
 
 class TestFishingPreEatRecovery(unittest.TestCase):
     def setUp(self) -> None:
-        from tests._fishing_fakes import FakeFishingVision, FakeForegroundInput
-
         self.rt = _ClockRuntime([])
         self.records = []
         self.metrics = fs_mod.FishingEatMetrics()
@@ -77,7 +78,8 @@ class TestFishingPreEatRecovery(unittest.TestCase):
         self.enterContext(patch.object(overlays, "is_map_overlay_frame", side_effect=lambda f: f == "map"))
         self.enterContext(patch.object(overlays, "_is_map_blocking", side_effect=lambda rt, f: f == "map"))
         self.enterContext(patch.object(overlays, "detect_incoming_call_popup", return_value=None))
-        self.enterContext(patch.object(overlays, "has_blocking_popup_cue", side_effect=lambda f: f == "popup"))
+        self.enterContext(patch.object(overlays, "blocking_popup_cue",
+                                       side_effect=lambda f: "好友完成星标" if f == "popup" else None))
         self.dismiss = self.enterContext(patch.object(overlays, "dismiss_blocking_popup", return_value=(True, "full")))
 
     def eat(self, *, toast=False):
@@ -86,6 +88,54 @@ class TestFishingPreEatRecovery(unittest.TestCase):
             mode=fs_mod.FishingModeConfig("鱼塘"), cast_strategy_key="flick_cast",
             toast_check=(lambda _: False) if toast else None, eat_metrics=self.metrics,
         )
+
+    def _zero_frames(self):
+        from maapetit.agent.stamina.vision import FoodVision
+        vision = FoodVision()
+        frame = np.full((720, 1280, 3), (74, 90, 80), dtype=np.uint8)
+        key = vision._z_tpl
+        frame[592:592 + key.shape[0], 1080:1080 + key.shape[1]] = key
+        initial, shaded = frame.copy(), frame.copy()
+        initial[564:580, 1025:1036][vision._zero_shape > 0] = (45, 125, 240)
+        shaded[564:580, 1025:1036][vision._zero_shape > 0] = (22, 63, 123)
+        self.assertTrue(vision.inspect(initial).hunger_zero)
+        self.assertTrue(vision.inspect(shaded).hunger_zero)
+        return vision, initial, shaded, frame
+
+    def test_empty_slot_distinguishes_dim_zero_from_recovery(self) -> None:
+        from maapetit.agent.stamina.recovery import RecoveryGuard, ToolIdlePolicy
+
+        vision, initial, shaded, restored = self._zero_frames()
+        icon = vision._empty_gray
+        for current, recovered in ((shaded, False), (restored, True)):
+            with self.subTest(recovered=recovered):
+                current[557:557 + icon.shape[0], 1075:1075 + icon.shape[1]] = icon[:, :, None]
+                self.assertFalse(vision.inspect(current).food_configured)
+                self.rt.capture = lambda: current
+                self.rt.ocr = lambda **kwargs: []
+                diag = food_mod.EatDiagnostics()
+                ok, eaten, _ = perform_safe_eat(
+                    self.rt, vision, initial, pre_eat_ready_fn=lambda _: True,
+                    recovery=RecoveryGuard(self.rt, vision, ToolIdlePolicy()),
+                    diagnostics=diag, pre_eat_settle_s=0.35,
+                )
+                self.assertEqual((ok, eaten, self.rt.keys), (recovered, 0, []))
+                if not recovered:
+                    self.assertEqual(diag.failure_code, food_mod.EatFailure.EMPTY)
+
+    def test_confirmed_zero_still_sends_food_key_when_digit_dims(self) -> None:
+        vision, initial, shaded, frame = self._zero_frames()
+        self.rt.capture = lambda: frame if self.rt.keys else shaded
+        self.rt.ocr = lambda **kwargs: []
+        from maapetit.agent.stamina.recovery import RecoveryGuard, ToolIdlePolicy
+        guard = RecoveryGuard(self.rt, vision, ToolIdlePolicy())
+        ok, eaten, _ = perform_safe_eat(
+            self.rt, vision, initial, pre_eat_ready_fn=lambda _: True,
+            recovery=guard, pre_eat_settle_s=0.35,
+        )
+        self.assertTrue(ok)
+        self.assertEqual(eaten, 1)
+        self.assertEqual(self.rt.keys, [VK_Z])
 
     def test_first_toast_waits_for_visible_slot_even_when_tool_is_idle(self) -> None:
         self.rt.capture = lambda: "hidden" if self.rt.now < 2 else ("full" if self.rt.keys else "zero")
@@ -137,8 +187,22 @@ class TestFishingPreEatRecovery(unittest.TestCase):
         self.rt.capture = lambda: "popup"
         self.assertFalse(self.eat()[0])
         self.assertEqual(times, [5.2])
+        first, final = [args[1] for args, _ in self.records]
+        self.assertIn("准备重试 1/2", first)
+        for text in (final, self.rt.logs[-1]):
+            for label in ("疑似弹窗（好友完成星标）", "体力归零", "已发进食键 0 次",
+                          "快捷栏可见", "食物已配置", "安全停止", "重试 2/2"):
+                self.assertIn(label, text)
+        self.assertLessEqual(len(final), 256)
         self.assertAlmostEqual(self.rt.now, 13.2)
         self.assertEqual(self.rt.keys, [])
+
+    def test_hidden_slot_does_not_report_missing_food(self) -> None:
+        self.rt.capture = lambda: "hidden"
+        self.assertFalse(self.eat()[0])
+        final = self.records[-1][0][1]
+        self.assertIn("食物和零值未知", final)
+        self.assertNotIn("食物未配置", final)
 
     def test_popup_replaced_by_map_is_not_clicked(self) -> None:
         self.rt.capture = lambda: "map" if self.records else "popup"
@@ -170,6 +234,7 @@ class TestFishingPreEatRecovery(unittest.TestCase):
         self.assertFalse(ok)
         self.assertAlmostEqual(self.rt.now, 13.2)
         self.assertEqual(self.metrics.failure, "eat_tool_busy")
+        self.assertIn("力气不足提示", self.records[-1][0][1])
         self.assertEqual(self.metrics.counts["precheck_timeouts"], 3)
         self.assertEqual(self.metrics.counts["precheck_retry_failures"], 1)
         self.assertIn("未确认工具空闲", reason)
@@ -561,8 +626,8 @@ class TestPerformSafeEatPrecheck(unittest.TestCase):
         self.assertEqual(cap_count["n"], 4)  # ceil(0.9 / 0.3) = 3 次跳过 + 第 4 帧确认返回
 
 
-class TestMakePreEatReadyFn(unittest.TestCase):
-    """2. make_pre_eat_ready_fn 校验空闲、Tab 隐藏、抛竿激活、M 地图、来电弹窗与对话气泡。"""
+class TestRecoveryGuardReady(unittest.TestCase):
+    """2. RecoveryGuard.ready 校验空闲、Tab 隐藏、抛竿激活、M 地图、来电弹窗与对话气泡。"""
 
     def test_blocks_all_non_idle_states(self) -> None:
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
@@ -575,21 +640,40 @@ class TestMakePreEatReadyFn(unittest.TestCase):
             is_fishing_rod_active=lambda _f: state["rod_act"],
         )
         dlg = SimpleNamespace(detect=lambda _f: state["dlg"])
-        ready_fn = fv_mod.make_pre_eat_ready_fn(vision, dialogue_detector=dlg)
-        self.assertIsNotNone(ready_fn)
-        assert ready_fn is not None
+        policy = fs_mod._fishing_policy(vision, dlg, None, None, "")
+
+        guard = RecoveryGuard(FakeRuntime(), FakeFoodVision(), policy)
 
         with (
-            patch.object(fv_mod, "is_map_overlay_frame", side_effect=lambda _f: state["map"]),
-            patch.object(fv_mod, "detect_incoming_call_popup", side_effect=lambda _f: state["call"]),
+            patch.object(overlays, "is_map_overlay_frame", side_effect=lambda _f: state["map"]),
+            patch.object(overlays, "detect_incoming_call_popup", side_effect=lambda _f: state["call"]),
+            # Blocking popup cue is covered by
+            # tests/test_eat_and_popups.py::test_pre_eat_ready_and_reel_loop_recover_from_friend_summary_popup.
+            patch.object(overlays, "has_blocking_popup_cue", return_value=False),
         ):
-            self.assertTrue(ready_fn(frame))
+            self.assertTrue(guard.ready(frame))
             for key, bad_val in (("tab", False), ("rod_act", True), ("map", True), ("call", (1120, 134)), ("dlg", object())):
                 orig = state[key]
                 state[key] = bad_val
-                self.assertFalse(ready_fn(frame), f"should reject when {key}={bad_val!r}")
+                self.assertFalse(guard.ready(frame), f"should reject when {key}={bad_val!r}")
                 state[key] = orig
-            self.assertTrue(ready_fn(frame))
+            self.assertTrue(guard.ready(frame))
+
+    def test_overlays_without_hud_templates(self) -> None:
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        vision = SimpleNamespace(tool_tab_ready=False, rod_action_ready=False)
+        policy = fs_mod._fishing_policy(vision, None, None, None, "")
+
+        guard = RecoveryGuard(FakeRuntime(), FakeFoodVision(), policy)
+        state = {"map": False}
+        with (
+            patch.object(overlays, "is_map_overlay_frame", side_effect=lambda _f: state["map"]),
+            patch.object(overlays, "detect_incoming_call_popup", return_value=None),
+            patch.object(overlays, "has_blocking_popup_cue", return_value=False),
+        ):
+            self.assertTrue(guard.ready(frame))
+            state["map"] = True
+            self.assertFalse(guard.ready(frame))
 
 
 class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
@@ -597,12 +681,10 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
 
     def setUp(self):
         self.enterContext(patch.object(overlays, "detect_incoming_call_popup", return_value=None))
-        self.enterContext(patch.object(overlays, "has_blocking_popup_cue", return_value=False))
+        self.enterContext(patch.object(overlays, "blocking_popup_cue", return_value=None))
         self.enterContext(patch.object(overlays, "_is_map_blocking", return_value=False))
 
     def test_patrol_hidden_hud_does_not_eat_or_retract(self) -> None:
-        from tests._fishing_fakes import FakeFishingVision, FakeForegroundInput
-
         fish = FakeFishingVision(rod_action_ready=True, rod_active_fn=lambda f: f == "cast",
                                  rod_equipped_fn=lambda f: f != "cast")
         food = _MapFoodVision({"cast": (False, False, False), "zero": (True, True, True),
@@ -612,9 +694,9 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
         with (
             patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
             patch.object(fv_mod, "retract_cast_and_wait") as retract,
-            patch.object(fv_mod, "is_map_overlay_frame", return_value=False),
-            patch.object(fv_mod, "detect_incoming_call_popup", return_value=None),
-            patch.object(fv_mod, "has_fishing_blocking_popup_cue", return_value=False),
+            patch.object(overlays, "is_map_overlay_frame", return_value=False),
+            patch.object(overlays, "detect_incoming_call_popup", return_value=None),
+            patch.object(overlays, "has_blocking_popup_cue", return_value=False),
         ):
             for frame, expected in (("cast", "cast"), ("zero", "full")):
                 result = fs_mod.ensure_stamina(
@@ -626,8 +708,6 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
         self.assertEqual(rt.keys, [])
 
     def test_fishing_diagnostics_do_not_retry_empty_slot_after_bag_or_rejection(self) -> None:
-        from tests._fishing_fakes import FakeFishingVision
-
         food = _MapFoodVision({"zero": (True, True, True), "bag": (False, False, False),
                                "empty": (True, True, False), "blocked": (True, True, False),
                                "full": (True, False, True)})
@@ -640,7 +720,6 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
                 patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)),
                 patch.object(food_mod, "is_food_bag", side_effect=lambda f, scale: f == "bag"),
                 patch.object(fv_mod, "retract_if_line_still_active", return_value="zero"),
-                patch.object(fv_mod, "make_pre_eat_ready_fn", return_value=lambda f: f != "bag"),
                 patch.object(fv_mod, "make_idle_hud_ready_fn", return_value=lambda f: f != "bag"),
             ):
                 result = fs_mod.try_fallback_eat(
@@ -671,8 +750,6 @@ class TestFishingFallbackEatAndWalkingReset(unittest.TestCase):
         self.assertEqual(rt.keys, ["food", "menu"])
 
     def test_patrol_persistent_tool_block_does_not_claim_two_keypresses(self) -> None:
-        from tests._fishing_fakes import FakeFishingVision, FakeForegroundInput
-
         rt = _ClockRuntime(["busy"])
         with patch.object(food_mod, "task_time", SimpleNamespace(monotonic=lambda: rt.now)):
             result = fs_mod.ensure_stamina(
@@ -907,6 +984,7 @@ class TestExplorationAutoEatGuard(unittest.TestCase):
         class _FakeClock:
             @staticmethod
             def monotonic() -> float: return clock[0]
+            perf_counter = monotonic  # the rhythm session clock
             @staticmethod
             def sleep(s: float) -> None: clock[0] += max(0.0, float(s))
 

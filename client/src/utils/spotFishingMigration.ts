@@ -10,6 +10,7 @@ import type { OptionValue, ProjectInterface } from '@/types/interface';
 import { isPretaskName } from '@/types/pretasks';
 import { isMxuSpecialTask } from '@/types/specialTasks';
 import { isTaskAvailable } from '@/utils/developerTasks';
+import { isStartGameTaskName } from '@/utils/startGameTask';
 import type { TabExportPayload } from '@/utils/tabExportImport';
 
 type Flow = Omit<SavedInstance, 'id' | 'name'>;
@@ -20,20 +21,33 @@ type Context = {
 };
 
 function isHelper(name: string) {
-  return isPretaskName(name) || isMxuSpecialTask(name) || name === 'close_game';
+  return (
+    isPretaskName(name) ||
+    isMxuSpecialTask(name) ||
+    isStartGameTaskName(name) ||
+    name === 'close_game'
+  );
 }
 
 /** Keep the original object when no migration was necessary. Never auto-select pond fishing. */
 export function migrateSpotFlow<T extends Flow>(flow: T, context: Context): T {
   const { projectInterface: pi, globalOptionValues, devMode } = context;
   if (pi?.name !== 'MaaPetit' || pi.task.some((task) => task.name === 'fishing_spot')) return flow;
-  const removed = flow.tasks.filter((task) => task.taskName === 'fishing_spot');
-  if (!removed.length) return flow;
-  const tasks = flow.tasks.filter((task) => task.taskName !== 'fishing_spot');
-  if (!removed.some((task) => task.enabled)) return { ...flow, tasks };
+  if (!flow.tasks.some((task) => task.taskName === 'fishing_spot')) return flow;
+
+  // 迁移早于常规导入的勾选恢复。最近关闭和分享导入也需要保留本次判断所用的勾选值。
+  const selected = flow.controllerName
+    ? pi.controller.find((c) => c.name === flow.controllerName)
+    : pi.controller[0];
+  const restored = flow.tasks.map((task) => {
+    const enabled = selected && task.enabledByController?.[selected.name];
+    return typeof enabled === 'boolean' && enabled !== task.enabled ? { ...task, enabled } : task;
+  });
+  const tasks = restored.filter((task) => task.taskName !== 'fishing_spot');
+  if (!restored.some((task) => task.taskName === 'fishing_spot' && task.enabled)) return { ...flow, tasks };
 
   // Match the queue's active controller, resource, developer visibility and foreground requirements.
-  const controller = pi.controller.find((c) => c.name === flow.controllerName) ?? pi.controller[0];
+  const controller = selected ?? pi.controller[0];
   const resource = pi.resource.find((r) => r.name === flow.resourceName) ?? pi.resource[0];
   const background = isBackgroundModeEnabled(globalOptionValues, pi);
   const hasWork = tasks.some(({ enabled, taskName }) => {

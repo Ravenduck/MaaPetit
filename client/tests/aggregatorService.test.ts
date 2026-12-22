@@ -1,6 +1,9 @@
+import { scheduleResetReload } from '../src/components/aggregator/resetScheduler';
+import { getAggregatorErrorKey } from '../src/components/aggregator/aggregatorUtils';
 import { describe, expect, it, vi, afterEach } from 'vitest';
-import { aggregatorFetch, aggregatorCacheStatus, aggregatorClearCache, aggregatorMutate, aggregatorWindowKey, aggregatorWindowStartMs, nextVegetableResetMs, createAggregatorDevClient, mergeVegetablePlayers, normalizeAggregatorRequest, normalizeAggregatorMutation, parseCropsData, sanitizeAggregatorData, filterAggregatorWindowItems, normalizeStarCode, isValidStarCode, isValidGameUid, isValidCropPrice, CROP_PRICE_RANGES, getAggregatorClientToken, getAggregatorIdentity, setAggregatorIdentity, getAggregatorOwnerTokens, setAggregatorOwnerToken, clearAggregatorOwnerTokens, getHiddenConsignmentIds, setConsignmentHidden, splitShopItemNames } from '../src/services/aggregatorService';
-import type { AggregatorEndpoint, AggregatorMutateRequest } from '../src/types/aggregator';
+import { preparePublicationStore } from '../src/services/publicationStore';
+import { aggregatorWindowJitter, aggregatorFetch, aggregatorCacheStatus, aggregatorClearCache, aggregatorMutate, aggregatorWindowKey, aggregatorWindowStartMs, nextVegetableResetMs, createAggregatorDevClient, mergeVegetablePlayers, normalizeAggregatorRequest, normalizeAggregatorMutation, parseCropsData, sanitizeAggregatorData, filterAggregatorWindowItems, normalizeStarCode, isValidStarCode, isValidGameUid, isValidCropPrice, CROP_PRICE_RANGES, getAggregatorClientToken, getAggregatorIdentity, setAggregatorIdentity, getAggregatorOwnerTokens, setAggregatorOwnerToken, clearAggregatorOwnerTokens, getHiddenConsignmentIds, setConsignmentHidden, splitShopItemNames } from '../src/services/aggregatorService';
+import type { AggregatorEndpoint, AggregatorMutateRequest } from '../src/market/contract';
 
 const bridge = vi.hoisted(() => ({ invoke: vi.fn(), apiGet: vi.fn(), apiPost: vi.fn(), isTauri: vi.fn(() => false) }));
 vi.mock('@tauri-apps/api/core', () => ({ invoke: bridge.invoke }));
@@ -113,12 +116,44 @@ describe('v2 controlled mutation proxy', () => {
     expect(() => normalizeAggregatorMutation({ action: 'create_vegetable_price', data: { ...mutationCases[2].request.data, additionalData: { cropName: '小麦', price: 25, unit: '碎钱' } } })).toThrow();
     expect(() => normalizeAggregatorMutation({ action: 'evil' as 'like_item', data: {} })).toThrow('Unknown');
   });
+  it('rejects authenticated mutations with PUBLICATION_STORE when credentials are unavailable', async () => {
+    bridge.isTauri.mockReturnValue(true);
+    bridge.invoke.mockReset().mockResolvedValue({});
+    for (const { request } of mutationCases) {
+      if (request.action === 'track_shop_hot_keyword') {
+        await aggregatorMutate(request);
+        expect(bridge.invoke).toHaveBeenLastCalledWith('aggregator_mutate', { request });
+      } else {
+        await expect(aggregatorMutate(request)).rejects.toEqual({ code: 'PUBLICATION_STORE' });
+        expect(getAggregatorErrorKey({ code: 'PUBLICATION_STORE' })).toBe('aggregator.publicationUnavailable');
+      }
+    }
+    expect(bridge.invoke).toHaveBeenCalledTimes(1);
+  });
   it('uses IPC or WebUI and never replays a failed mutation', async () => {
-    const request = mutationCases[0].request; bridge.isTauri.mockReturnValue(true); bridge.invoke.mockResolvedValue({});
-    await aggregatorMutate(request); expect(bridge.invoke).toHaveBeenCalledWith('aggregator_mutate', { request });
-    bridge.isTauri.mockReturnValue(false); bridge.apiGet.mockResolvedValue({}); bridge.apiPost.mockRejectedValue(new TypeError('offline after possible acceptance'));
-    const fetcher = vi.fn<typeof fetch>(); vi.stubGlobal('fetch', fetcher);
-    try { await expect(aggregatorMutate(request)).rejects.toThrow('offline'); expect(fetcher).not.toHaveBeenCalled(); expect(bridge.apiPost).toHaveBeenLastCalledWith('/aggregator/mutate', request); } finally { vi.unstubAllGlobals(); }
+    const request = mutationCases[0].request;
+    const prepared = {
+      clientToken: 'a'.repeat(32),
+      owners: Object.fromEntries(
+        ['shop_items', 'vegetable_prices', 'featured_flowers', 'consignment_items', 'wanted_items']
+          .map(channel => [channel, { windowKey: '', tokens: {} }]),
+      ),
+    };
+    vi.stubGlobal('localStorage', { getItem: () => null, setItem: () => {}, removeItem: () => {} });
+    bridge.isTauri.mockReturnValue(true);
+    bridge.invoke.mockReset().mockResolvedValueOnce(prepared).mockResolvedValue({});
+    try {
+      await preparePublicationStore();
+      await aggregatorMutate(request);
+      expect(bridge.invoke).toHaveBeenCalledWith('aggregator_mutate', { request });
+      bridge.isTauri.mockReturnValue(false); bridge.apiGet.mockResolvedValue({}); bridge.apiPost.mockRejectedValue(new TypeError('offline after possible acceptance'));
+      const fetcher = vi.fn<typeof fetch>(); vi.stubGlobal('fetch', fetcher);
+      await expect(aggregatorMutate(request)).rejects.toThrow('offline');
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(bridge.apiPost).toHaveBeenLastCalledWith('/aggregator/mutate', request);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
   it('returns a newly created top-level owner token but never caches it', async () => {
     const client = createAggregatorDevClient(vi.fn(async () => fresh({ success: true, ownerToken: 'caller-owner', owner_token: 'never', data: [{ id: 'new-item' }] })));
@@ -297,5 +332,37 @@ describe('crop data helpers and production transport', () => {
       expect((await aggregatorCacheStatus()).memoryEntries).toBe(1);
       expect((await aggregatorClearCache()).memoryEntries).toBe(0);
     } finally { vi.unstubAllGlobals(); }
+  });
+});
+
+describe('reset jitter uses one precise deadline', () => {
+  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it.each([0, 0.99999])('keeps random=%s within 3–12s despite asynchronous clearing', async random => {
+    vi.useFakeTimers(); vi.setSystemTime(1_000_000);
+    vi.stubGlobal('window', { setTimeout, clearTimeout }); vi.spyOn(Math, 'random').mockReturnValue(random);
+    const detectedAt = Date.now(), delay = aggregatorWindowJitter();
+    let clear!: () => void; const cleared = new Promise<void>(resolve => { clear = resolve; });
+    const times: number[] = [];
+    scheduleResetReload(detectedAt + delay, cleared, () => times.push(Date.now()));
+    await vi.advanceTimersByTimeAsync(250); clear(); await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(delay - 251); expect(times).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1); expect(times).toEqual([detectedAt + delay]);
+    expect(times[0] - detectedAt).toBeGreaterThanOrEqual(3000); expect(times[0] - detectedAt).toBeLessThanOrEqual(12000);
+    await vi.advanceTimersByTimeAsync(15_000); expect(times).toHaveLength(1);
+  });
+  it('does not add jitter again if clearing finishes after the chosen target', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(0); vi.stubGlobal('window', { setTimeout, clearTimeout });
+    let clear!: () => void; const cleared = new Promise<void>(resolve => { clear = resolve; });
+    const reload = vi.fn(); scheduleResetReload(3000, cleared, reload);
+    await vi.advanceTimersByTimeAsync(5000); expect(reload).not.toHaveBeenCalled(); clear(); await vi.advanceTimersByTimeAsync(1);
+    expect(reload).toHaveBeenCalledTimes(1); expect(Date.now()).toBeLessThan(12000);
+  });
+  it.each([false, true])('cancels on unmount, channel change or hidden before/after clear=%s', async alreadyCleared => {
+    vi.useFakeTimers(); vi.setSystemTime(0); vi.stubGlobal('window', { setTimeout, clearTimeout });
+    let clear!: () => void; const cleared = new Promise<void>(resolve => { clear = resolve; });
+    const reload = vi.fn(); const cancel = scheduleResetReload(9000, cleared, reload);
+    if (alreadyCleared) { clear(); await vi.advanceTimersByTimeAsync(0); }
+    cancel(); clear(); await vi.advanceTimersByTimeAsync(20_000); expect(reload).not.toHaveBeenCalled();
   });
 });

@@ -20,11 +20,12 @@ from typing import Any
 
 import numpy as np
 
+from maapetit.agent.client_events import report_tree_count
 from maapetit.agent.chop_viewgen_ai import get_chop_viewgen_segmenter
 from maapetit.agent.daily.exploration import DialogueDetector, PickupDetector
 from maapetit.agent.daily.runtime import Runtime
 from maapetit.agent.fishing_vision import dismiss_fishing_blocking_popup
-from maapetit.agent.food_vision import FoodVision
+from maapetit.agent.stamina.vision import FoodVision
 from maapetit.agent.navigation.controller import ForegroundInput, relative_camera
 from maapetit.agent.navigation.models import NavigationError
 from maapetit.agent.navigation.pitch_control import PitchController
@@ -499,7 +500,7 @@ def _execute_side_chop(
     tile: LowAngleChopTile,
     *,
     chop_hold_s: float,
-    pickup_hold_s: float,
+    pickup_hold_s: float | None,
     auto_eat: bool,
     dialogue_detector: DialogueDetector | None,
 ) -> tuple[str, int, LowAngleRouteView | None]:
@@ -583,7 +584,7 @@ def _execute_side_chop(
             runtime,
             adapter,
             pickup_detector,
-            max(0.30, float(pickup_hold_s)),
+            max(0.30, pickup_hold_s) if pickup_hold_s is not None else None,
             food_added,
             tile.side,
             wait_s=_PICKUP_POST_CHOP_WAIT_S,
@@ -603,11 +604,12 @@ def run_low_angle_backward_route(
     *,
     pitch_u: float = DEFAULT_LOWANGLE_PITCH_U,
     chop_hold_s: float = tc.DEFAULT_CHOP_HOLD_S,
-    pickup_hold_s: float = tc.DEFAULT_PICKUP_HOLD_S,
+    pickup_hold_s: float | None = tc.DEFAULT_PICKUP_HOLD_S,
+    pickup_on_move: bool = False,
     walk_step_s: float = tc.DEFAULT_WALK_STEP_S,
     auto_eat: bool = True,
     max_trees: int = tc.DEFAULT_MAX_TREES,
-    max_grid_steps: int = tc.DEFAULT_MAX_GRID_STEPS,
+    max_steps_without_tree: int = tc.DEFAULT_MAX_STEPS_WITHOUT_TREE,
     food_vision: FoodVision | None = None,
     pickup_detector: PickupDetector | None = None,
     dialogue_detector: DialogueDetector | None = None,
@@ -629,7 +631,9 @@ def run_low_angle_backward_route(
 
     scale_fn = lambda: getattr(runtime, "capture_horizontal_scale", 1.0)
     f_vision = FoodVision(horizontal_scale_fn=scale_fn) if food_vision is None else food_vision
-    p_detector = PickupDetector(horizontal_scale_fn=scale_fn) if pickup_detector is None else pickup_detector
+    p_detector = pickup_detector
+    if p_detector is None and pickup_hold_s is not None:
+        p_detector = PickupDetector(horizontal_scale_fn=scale_fn)
     net_guard = NetworkReconnectGuard() if reconnect_guard is None else reconnect_guard
     trees_chopped = 0
     grid_steps = 0
@@ -692,7 +696,7 @@ def run_low_angle_backward_route(
         runtime.log(
             f"低俯角倒走砍树已启动（pitch_u={pitch_u:.2f}，脚下白线 x={start_view.rail_x}，"
             f"y范围={start_view.line_y_bounds}，白线像素={start_view.under_feet_line_px}，"
-            f"长按砍树 {chop_hold_s:.1f}s，长按拾取 {pickup_hold_s:.1f}s）。"
+            f"长按砍树 {chop_hold_s:.1f}s，{tc.pickup_plan_zh(pickup_hold_s)}）。"
         )
 
         # Startup yaw trim & lateral centering
@@ -713,10 +717,11 @@ def run_low_angle_backward_route(
         last_recenter_sign = 0
         pending_step_back = False
         pending_shift_px = _STEP_BACKWARD_PROGRESS_PX
-        step_cap = max(1, int(max_grid_steps))
+        step_budget = max(1, int(max_steps_without_tree))
+        last_tree_step = 0  # `grid_steps` when the last tree came down: the step budget counts from there.
         tree_cap = max(0, int(max_trees))
 
-        while grid_steps < step_cap and not runtime.stopped:
+        while grid_steps - last_tree_step < step_budget and not runtime.stopped:
             frame = runtime.capture()
             if frame is None:
                 return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "empty_frame")
@@ -783,6 +788,9 @@ def run_low_angle_backward_route(
 
             lost_streak = 0
 
+            if pickup_on_move and pending_step_back and not eaten_now:
+                tc.pickup_on_walk_frame(runtime, adapter, p_detector, frame)
+
             # Track chopped tiles visually across frames and filter down to never-chopped candidates.
             fresh_tiles = _track_chop_memories(
                 memories,
@@ -816,7 +824,7 @@ def run_low_angle_backward_route(
             if ready_tile is not None:
                 side_zh = "左侧 A" if ready_tile.side == "left" else "右侧 D"
                 runtime.log(
-                    f"低俯角命中{side_zh}砍树点（dx={ready_tile.dx:+.0f}, cy={ready_tile.center_xy[1]:.0f}），进站砍树+拾取。",
+                    f"低俯角命中{side_zh}砍树点（dx={ready_tile.dx:+.0f}, cy={ready_tile.center_xy[1]:.0f}），进站砍树。",
                     detail=True,
                 )
                 outcome, eaten_now, post_view = _execute_side_chop(
@@ -851,7 +859,9 @@ def run_low_angle_backward_route(
                     overshoot_aborts += 1
                     continue
                 trees_chopped += 1
-                runtime.log(f"已完成第 {trees_chopped} 处砍树点（低俯角{side_zh} 进站长按砍树 + 长按拾取）。")
+                report_tree_count(trees_chopped)
+                last_tree_step = grid_steps
+                runtime.log(f"已完成第 {trees_chopped} 处砍树点（低俯角{side_zh} 进站长按砍树）。")
                 if tree_cap > 0 and trees_chopped >= tree_cap:
                     runtime.log(f"已达到设定砍树上限（{trees_chopped} 处），自动砍树完成。")
                     return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "max_trees_reached")
@@ -942,8 +952,7 @@ def run_low_angle_backward_route(
 
         if runtime.stopped:
             return TreeChoppingResult(False, trees_chopped, grid_steps, food_eaten, "stopped")
-        runtime.log(f"已达到单趟最大步数上限（{step_cap} 步），自动砍树停止（共完成 {trees_chopped} 处）。")
-        return TreeChoppingResult(True, trees_chopped, grid_steps, food_eaten, "max_steps_reached")
+        return tc._steps_without_tree_stop(runtime, step_budget, trees_chopped, grid_steps, food_eaten)
     except NavigationError:
         if runtime.stopped:
             runtime.log(f"自动砍树已手动停止（共完成 {trees_chopped} 处砍树点）。")

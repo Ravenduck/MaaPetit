@@ -22,6 +22,7 @@ import {
   registerOwnedSelectMenu,
 } from '../src/components/ui/SelectDropdown';
 import { computeNextScheduleLabel } from '../src/components/Toolbar';
+import { resolveSchedulePanel } from '../src/components/toolbar/schedule';
 import { shouldAutoRenameInstanceOnPreset } from '../src/components/TaskList';
 import {
   clearResourceDirty,
@@ -116,6 +117,25 @@ describe('shared UI primitives (DialogFrame, Segmented & KeycapButton)', () => {
     expect(html).toContain('12');
   });
 
+  it('can render option choices as pressed toggle buttons instead of tabs', () => {
+    const html = renderToStaticMarkup(
+      createElement(Segmented, {
+        semantic: 'toggle',
+        ariaLabel: 'Scope',
+        value: 'day',
+        onChange: vi.fn(),
+        options: [
+          { value: 'day', label: 'Day' },
+          { value: 'month', label: 'Month' },
+        ],
+      }),
+    );
+    expect(html).toContain('role="group"');
+    expect(html).toContain('aria-pressed="true"');
+    expect(html).toContain('aria-pressed="false"');
+    expect(html).not.toContain('role="tablist"');
+  });
+
   it('shows reset button on KeycapButton only when customized and not recording', () => {
     const defaultHtml = renderToStaticMarkup(
       createElement(KeycapButton, {
@@ -180,14 +200,14 @@ describe('theme CTA derivation across all built-in and custom accents', () => {
       const accent = readAccent(name);
       for (const isDark of [false, true]) {
         const cta = resolveCtaColors(accent, isDark);
-        expect(cta.text).toMatch(/^#(ffffff|16181d)$/);
+        expect(cta.text).toMatch(/^#(ffffff|16181d|000000)$/);
         expect(onAccentColor(cta.bg)).toBe(cta.text);
       }
     },
   );
 
   it('picks dark foreground text for bright custom light accents', () => {
-    expect(onAccentColor('#fde047')).toBe('#16181d');
+    expect(onAccentColor('#fde047')).toBe('#181818');
     expect(onAccentColor('#1d4ed8')).toBe('#ffffff');
   });
 });
@@ -267,6 +287,38 @@ describe('five-locale redesign namespace completeness', () => {
         expect((cur as string).trim(), pathParts.join('.')).not.toBe('');
       }
     }
+  });
+});
+
+describe('schedule editor after a configuration refresh', () => {
+  const policy = { id: 'morning', name: 'Morning', enabled: true, weekdays: [1], times: ['06:45'] };
+  const target = { instanceId: 'a', editingPolicyId: policy.id };
+
+  it('does not turn an edit into creation after the policy is deleted or replaced', () => {
+    expect(resolveSchedulePanel({ id: 'a' }, target)).toBeNull();
+    expect(resolveSchedulePanel({ id: 'a', schedulePolicies: [{ ...policy, id: 'other' }] }, target)).toBeNull();
+  });
+
+  it('cannot save or delete on the fallback flow even when the policy ID matches', () => {
+    const fallback = { id: 'b', schedulePolicies: [policy] };
+    expect(resolveSchedulePanel(null, target)).toBeNull();
+    expect(resolveSchedulePanel(fallback, target)).toBeNull();
+    expect(resolveSchedulePanel(fallback, { instanceId: 'a', editingPolicyId: null })).toBeNull();
+  });
+
+  it('uses the current policy and list after reordering or disabling a policy elsewhere', () => {
+    const latest = { ...policy, name: 'Updated', enabled: false };
+    const policies = [{ ...policy, id: 'other' }, latest];
+    const result = resolveSchedulePanel({ id: 'a', schedulePolicies: policies }, target);
+    expect(result?.existing).toEqual(latest);
+    expect(result?.policies).toEqual(policies);
+  });
+
+  it('distinguishes explicit creation from editing an imported policy named by ID new', () => {
+    const saved = { ...policy, id: 'new' };
+    const flow = { id: 'a', schedulePolicies: [saved] };
+    expect(resolveSchedulePanel(flow, { ...target, editingPolicyId: 'new' })?.existing).toEqual(saved);
+    expect(resolveSchedulePanel(flow, { ...target, editingPolicyId: null })?.existing).toBeNull();
   });
 });
 
@@ -580,63 +632,32 @@ describe('verifyAndFinalizeResourceLoad', () => {
   });
 });
 
-describe('syncAutoTruncateTitle', () => {
-  it('applies title only when overflowing, clears when wide enough, and preserves explicit titles', async () => {
-    const { syncAutoTruncateTitle } = await import('../src/utils/autoTruncateTitle');
+describe('text tooltips', () => {
+  it('only reveals truncated text while it overflows', async () => {
+    const { clippedText } = await import('../src/utils/textTooltip');
+    const el = { textContent: '  超长任务名称示例  ', scrollWidth: 220, clientWidth: 120, scrollHeight: 20, clientHeight: 20 };
+    expect(clippedText(el as HTMLElement)).toBe('超长任务名称示例');
+    el.clientWidth = 240;
+    expect(clippedText(el as HTMLElement)).toBe('');
+    el.scrollHeight = 40;
+    expect(clippedText(el as HTMLElement)).toBe('超长任务名称示例');
+  });
 
-    const attrs = new Map<string, string>();
-    const dataset: Record<string, string> = {};
-    const makeEl = (opts: {
-      textContent: string;
-      scrollWidth: number;
-      clientWidth: number;
-      scrollHeight?: number;
-      clientHeight?: number;
-      initialTitle?: string;
-    }) => {
-      attrs.clear();
-      Object.keys(dataset).forEach((k) => delete dataset[k]);
-      if (opts.initialTitle !== undefined) attrs.set('title', opts.initialTitle);
-      return {
-        textContent: opts.textContent,
-        scrollWidth: opts.scrollWidth,
-        clientWidth: opts.clientWidth,
-        scrollHeight: opts.scrollHeight ?? 20,
-        clientHeight: opts.clientHeight ?? 20,
-        dataset,
-        hasAttribute: (k: string) => attrs.has(k),
-        getAttribute: (k: string) => attrs.get(k) ?? null,
-        setAttribute: (k: string, v: string) => {
-          attrs.set(k, v);
-        },
-        removeAttribute: (k: string) => {
-          attrs.delete(k);
-        },
-      } as unknown as HTMLElement;
+  it('suppresses redundant labels but keeps disabled reasons and icon-only tooltips', async () => {
+    const { tooltipText } = await import('../src/utils/textTooltip');
+    const el = {
+      dataset: { mpTooltip: '开始任务' },
+      innerText: '开始任务',
+      querySelector: () => null,
+      matches: () => false,
     };
-
-    // Overflowing -> sets title
-    const clipped = makeEl({ textContent: '  超长任务名称示例  ', scrollWidth: 220, clientWidth: 120 });
-    syncAutoTruncateTitle(clipped);
-    expect(attrs.get('title')).toBe('超长任务名称示例');
-    expect(dataset.mpAutoTitle).toBe('1');
-
-    // Widened -> clears auto-applied title
-    (clipped as unknown as { clientWidth: number }).clientWidth = 240;
-    syncAutoTruncateTitle(clipped);
-    expect(attrs.has('title')).toBe(false);
-    expect(dataset.mpAutoTitle).toBeUndefined();
-
-    // Explicit author title -> never overwritten or cleared
-    const explicit = makeEl({
-      textContent: '实例 1',
-      scrollWidth: 200,
-      clientWidth: 80,
-      initialTitle: '双击重命名',
-    });
-    syncAutoTruncateTitle(explicit);
-    expect(attrs.get('title')).toBe('双击重命名');
-    expect(dataset.mpAutoTitle).toBeUndefined();
+    const read = () => tooltipText(el as unknown as HTMLElement);
+    expect(read()).toBe('');
+    el.innerText = '';
+    expect(read()).toBe('开始任务');
+    el.innerText = '开始任务';
+    el.dataset.mpTooltip = '另一个实例正在运行';
+    expect(read()).toBe('另一个实例正在运行');
   });
 });
 
@@ -660,6 +681,17 @@ describe('SelectDropdown helpers', () => {
     }));
     expect(html).toContain('aria-label="6 Rows"');
     expect(html).not.toContain('6 Rows: 6 Rows');
+  });
+
+  it('opens a time panel above the trigger when the footer would be clipped below', () => {
+    const input = {
+      triggerRect: { top: 409, bottom: 441, left: 641, right: 739, width: 98 },
+      viewportWidth: 980,
+      viewportHeight: 720,
+      maxMenuHeight: 410,
+    };
+    expect(computeDropdownPosition(input)?.placement).toBe('bottom');
+    expect(computeDropdownPosition({ ...input, preferredHeight: 330 })?.placement).toBe('top');
   });
 
   it('computes viewport-safe dropdown position respecting titlebar offset without artificial 120px overflow', () => {
@@ -755,7 +787,7 @@ describe('SelectDropdown helpers', () => {
       }),
     );
     expect(incompatibleSelected).toContain('国际服');
-    expect(incompatibleSelected).toContain('title="与当前控制器不兼容"');
+    expect(incompatibleSelected).toContain('data-mp-tooltip="与当前控制器不兼容"');
   });
 });
 

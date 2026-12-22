@@ -17,17 +17,24 @@ buffers so install paths containing non-ASCII characters work reliably:
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
+import os
 from pathlib import Path
+import sys
 import threading
+from typing import Protocol
 
 import cv2
 import numpy as np
 
 from maapetit.agent.img_types import Frame
 from maapetit.agent.daily.runtime import RESOURCE
-from maapetit.agent.ort_ctypes import OrtCtypesSession, _dml_enabled, create_ort_session
+from maapetit.agent.ort_ctypes import (
+    DmlCacheKey, ManualDevice, OrtCtypesSession, _dml_enabled, create_ort_session, dml_cache_key,
+    record_cv_fallback,
+)
 from maapetit.agent.model_metrics import ColdOnce, run_with_metrics
 from maapetit.agent.time_budget import timed_fn
 
@@ -110,6 +117,7 @@ class _Cv2ModelNet:
 
     def run(self, blob: Frame) -> Frame:
         cold = self._cold.consume()
+        record_cv_fallback(self.model_id)
         with self._lock:
             return run_with_metrics(self.model_id, "cv2", lambda: self._forward(blob), cold=cold)
 
@@ -131,6 +139,20 @@ def _model_id_from_path(model_path: Path) -> str:
 _OnnxNet = OrtCtypesSession | _Cv2ModelNet | cv2.dnn.Net
 
 
+def _cpu_threads_for_model(model_id: str) -> int:
+    """Keep ORT/platform defaults (0) except for the tiny 96x96 CPU classifier."""
+    if model_id != "coastal/reticle_cls" or sys.platform == "darwin" or _dml_enabled():
+        return 0
+    # A full worker pool costs more to coordinate than this small crop needs.
+    # Respect restricted CPU masks and leave small or unknown hosts on auto.
+    affinity = getattr(os, "sched_getaffinity", None)
+    try:
+        available = len(affinity(0)) if affinity is not None else os.cpu_count()
+    except (OSError, NotImplementedError):
+        return 0
+    return 4 if available is not None and available >= 8 else 0
+
+
 def _load_onnx_net(
     model_path: Path, *, prefer_ort: bool = True, warmup_shape: tuple[int, ...],
 ) -> _OnnxNet | None:
@@ -147,7 +169,10 @@ def _load_onnx_net(
         return None
     model_id = _model_id_from_path(model_path)
     if prefer_ort:
-        ort_sess = create_ort_session(raw, warmup_shape=warmup_shape, model_id=model_id)
+        ort_sess = create_ort_session(
+            raw, warmup_shape=warmup_shape, model_id=model_id,
+            intra_op_threads=_cpu_threads_for_model(model_id),
+        )
         if ort_sess is not None:
             return ort_sess
     net = cv2.dnn.readNetFromONNX(np.frombuffer(raw, dtype=np.uint8))
@@ -168,8 +193,12 @@ def _infer_net(net: _OnnxNet, blob: Frame) -> Frame:
     return run_with_metrics(model_id, "cv2", _raw_forward)
 
 
+def _net_ready(net: _OnnxNet | None) -> bool:
+    return net.ready if isinstance(net, OrtCtypesSession) else net is not None
+
+
 def _net_backend_name(net: _OnnxNet | None) -> str:
-    if net is None:
+    if not _net_ready(net):
         return "none"
     if isinstance(net, OrtCtypesSession):
         return "onnxruntime"
@@ -197,7 +226,7 @@ class FishDetectorAI:
 
     @property
     def ready(self) -> bool:
-        return self._net is not None
+        return _net_ready(self._net)
 
     @property
     def backend(self) -> str:
@@ -378,7 +407,7 @@ class CoastalSegmenterAI:
 
     @property
     def ready(self) -> bool:
-        return self._net is not None
+        return _net_ready(self._net)
 
     @property
     def backend(self) -> str:
@@ -505,7 +534,7 @@ class ReticleClassifierAI:
 
     @property
     def ready(self) -> bool:
-        return self._net is not None
+        return _net_ready(self._net)
 
     @property
     def backend(self) -> str:
@@ -573,19 +602,32 @@ class ReticleClassifierAI:
 _SINGLETON_LOCK = threading.Lock()
 # Separate caches so changing the setting cannot reuse the other backend or
 # close a model that another task is still using.
-_FISH_DETECTORS: dict[bool, FishDetectorAI | None] = {}
-_COASTAL_SEGMENTERS: dict[bool, CoastalSegmenterAI | None] = {}
-_RETICLE_CLASSIFIERS: dict[bool, ReticleClassifierAI | None] = {}
+_FISH_DETECTORS: dict[DmlCacheKey, FishDetectorAI | None] = {}
+_COASTAL_SEGMENTERS: dict[DmlCacheKey, CoastalSegmenterAI | None] = {}
+_RETICLE_CLASSIFIERS: dict[DmlCacheKey, ReticleClassifierAI | None] = {}
 
 
-def _get_model[T: (FishDetectorAI, CoastalSegmenterAI, ReticleClassifierAI)](
-    cache: dict[bool, T | None], factory: type[T],
-) -> T | None:
-    use_dml = _dml_enabled()
+class _CachedModel(Protocol):
+    @property
+    def ready(self) -> bool: ...
+
+
+def _get_model[T: _CachedModel](cache: dict[DmlCacheKey, T | None], factory: Callable[[], T]) -> T | None:
+    use_dml = dml_cache_key(_dml_enabled())
     with _SINGLETON_LOCK:
-        if use_dml not in cache:
-            model = factory()
-            cache[use_dml] = model if model.ready else None
+        # Bound manual caches to one task. Other live callers retain their own references.
+        if isinstance(use_dml, ManualDevice) and use_dml not in cache:
+            for key in list(cache):
+                if isinstance(key, ManualDevice):
+                    del cache[key]
+        if use_dml in cache:
+            cached = cache[use_dml]
+            # Missing weights stay negatively cached. A failed runtime rebuild
+            # leaves a closed session, which must not poison the next lookup.
+            if cached is None or cached.ready:
+                return cached
+        model = factory()
+        cache[use_dml] = model if model.ready else None
         return cache[use_dml]
 
 

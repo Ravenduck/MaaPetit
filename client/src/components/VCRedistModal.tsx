@@ -1,3 +1,4 @@
+import { TitleBar } from './TitleBar';
 import { useState, useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Loader2, CheckCircle, XCircle } from 'lucide-react';
@@ -201,10 +202,11 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
   return (
     <div
       data-mp-blocking-modal="true"
-      className="fixed inset-x-0 bottom-0 top-[var(--mp-titlebar-height,0px)] z-50 flex items-center justify-center bg-bg-panel p-6 sm:p-10"
+      className="mp-startup-screen fixed inset-0 z-50 flex items-center justify-center bg-bg-panel p-6 sm:p-10"
     >
-      <div className="w-full max-w-[480px] flex flex-col gap-4">
-        <span className="text-xs font-semibold text-error">缺少运行库</span>
+      <TitleBar canClose={canClose} />
+      <div className="w-full max-w-[480px] max-h-full overflow-y-auto flex flex-col gap-4">
+        <span className="text-xs font-semibold text-error">{t('vcredist.missingBadge')}</span>
         <h1 className="text-2xl font-semibold leading-8 text-text-primary">
           {t('vcredist.title', '缺少运行库或版本过旧')}
         </h1>
@@ -222,7 +224,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
               <span className="inline-flex items-center gap-1.5">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-accent shrink-0" />
                 <span>
-                  正在下载 {filename}
+                  {t('vcredist.downloadingFile', { filename })}
                   {downloadProgress
                     ? ` · ${formatSize(downloadProgress.downloaded_size)} / ${formatSize(downloadProgress.total_size)} (${formatSpeed(downloadProgress.speed)})`
                     : ''}
@@ -237,7 +239,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
               />
             </div>
             <p className="text-xs text-text-muted">
-              若下载受阻，可点击下方按钮手动重试或前往微软官方页面获取。
+              {t('vcredist.downloadBlockedHint')}
             </p>
           </div>
         )}
@@ -261,20 +263,20 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
         {/* 下载失败 */}
         {status === 'download_failed' && (
           <div className="space-y-2 max-w-[460px]">
-            <div className="flex items-center gap-2 rounded-[8px] border border-error/25 bg-error/10 px-3 py-2.5 text-error text-sm">
+            <div className="flex items-center gap-2 rounded-md border border-error/25 bg-error/10 px-3 py-2.5 text-error text-sm">
               <XCircle className="w-4 h-4 shrink-0" />
               <span>{t('vcredist.downloadFailed', '下载失败')}</span>
             </div>
             {error && <p className="text-xs text-text-muted break-all">{error}</p>}
             <p className="text-xs text-text-muted">
-              若下载受阻，可点击下方按钮手动重试或前往微软官方页面获取。
+              {t('vcredist.downloadBlockedHint')}
             </p>
           </div>
         )}
 
         {/* 成功 */}
         {status === 'success' && (
-          <div className="flex items-center gap-2 rounded-[8px] border border-success/25 bg-success/10 px-3 py-2.5 text-success text-sm">
+          <div className="flex items-center gap-2 rounded-md border border-success/25 bg-success/10 px-3 py-2.5 text-success text-sm">
             <CheckCircle className="w-4 h-4 shrink-0" />
             <span>{t('vcredist.success', '运行库安装成功！')}</span>
           </div>
@@ -283,7 +285,7 @@ export function VCRedistModal({ show, onClose }: VCRedistModalProps) {
         {/* 最终失败 */}
         {status === 'failed' && (
           <div className="space-y-2 max-w-[460px]">
-            <div className="flex items-center gap-2 rounded-[8px] border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning text-sm">
+            <div className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2.5 text-warning text-sm">
               <AlertTriangle className="w-4 h-4 shrink-0" />
               <span>{error}</span>
             </div>

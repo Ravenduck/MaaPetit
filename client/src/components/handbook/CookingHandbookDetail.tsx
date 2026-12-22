@@ -1,64 +1,54 @@
+import { cookingMaterialName } from '@/utils/cookingMaterialName';
+import { DisclosureChevron } from '@/components/ui/Disclosure';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { RotateCcw } from 'lucide-react';
+import { uiLanguage } from '@/i18n';
 import {
-  formatMaterialCost,
-  formatStaminaPerCoin,
   getApplianceLabel,
   getCategoryLabel,
   getQualityLabel,
   getRecipeDetailNote,
-  getRecipeMaterialCost,
   getRecipeName,
   getRecipeNote,
   getSlotLabel,
-  getStaminaPerCoin,
   type CuisineRecipe,
 } from '@/utils/cuisineRecipes';
-import { getSlotCandidateMaterials, type SlotSelections } from '@/utils/materialPrices';
-import { handbookName, localizedItemName } from '@/utils/handbook';
+import { handbookName, handbookRecipeDescription } from '@/utils/handbook';
 import { cookingDetails, cookingItems, relatedRecipes } from '@/utils/handbookCooking';
 import { neighborById, neighbors } from '@/utils/handbookNeighbors';
-import { CookingSlotPicker } from '../CookingSlotPicker';
+import { CookingSale } from './CookingSale';
 import { HandbookHero, HandbookLink, HandbookSection, handbookControl } from './HandbookUI';
 
 interface Props {
   recipe: CuisineRecipe;
   owned: ReadonlySet<string>;
   buff: ReactNode;
-  slotSelections?: SlotSelections;
-  onSelectSlot?: (slotIndex: number, materialId: number | null) => void;
-  onResetSlots?: () => void;
   onToggleOwned: () => void;
   onRecipe: (id: string) => void;
   onIngredient: (id: string) => void;
   onNeighbor?: (id: string) => void;
+  /** 当前账号下的菜谱状态，可点击修改 */
+  statusSlot?: ReactNode;
+  /** 状态旁的「+自动做菜」等按钮 */
+  actionSlot?: ReactNode;
 }
 
 export function CookingHandbookDetail({
   recipe,
   owned,
   buff,
-  slotSelections,
-  onSelectSlot,
-  onResetSlots,
   onToggleOwned,
   onRecipe,
   onIngredient,
   onNeighbor,
+  statusSlot,
+  actionSlot,
 }: Props) {
   const { t, i18n } = useTranslation();
-  const language = i18n.resolvedLanguage ?? i18n.language;
+  const language = uiLanguage(i18n.resolvedLanguage ?? i18n.language);
   const [expanded, setExpanded] = useState<number[]>([]);
   const detail = cookingDetails[recipe.name];
   const similar = useMemo(() => relatedRecipes(recipe), [recipe]);
-  const slotCandidates = useMemo(
-    () => recipe.ingredients.map((slot) => getSlotCandidateMaterials(slot)),
-    [recipe.ingredients],
-  );
-  const hasCustomSlots = Boolean(slotSelections && Object.keys(slotSelections).length > 0);
-  const materialCost = getRecipeMaterialCost(recipe, slotSelections);
-  const efficiency = getStaminaPerCoin(recipe, slotSelections);
   const learned = owned.has(recipe.id);
   const category = getCategoryLabel(recipe.category);
   const quality = getQualityLabel(recipe.quality);
@@ -81,10 +71,8 @@ export function CookingHandbookDetail({
         name={name}
         icon={recipe.name}
         caption={
-          detail
-            ? language.toLowerCase().startsWith('zh')
-              ? [detail.enName, detail.twName].filter(Boolean).join(' · ')
-              : detail.enName && detail.enName !== name ? detail.enName : undefined
+          detail && language.toLowerCase().startsWith('zh')
+            ? [detail.enName, detail.twName].filter(Boolean).join(' · ')
             : undefined
         }
       >
@@ -93,28 +81,21 @@ export function CookingHandbookDetail({
         </p>
         {detail?.description && (
           <p className="text-sm text-text-secondary">
-            {handbookName(detail.description, language)}
+            {handbookRecipeDescription(recipe.name, detail.description, language)}
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2 text-sm tabular-nums">
           {recipe.stamina !== null && <span>{t('handbook.stamina', { value: recipe.stamina })}</span>}
-          {materialCost !== null && (
-            <span>{t('handbook.price', { price: formatMaterialCost(materialCost) })}</span>
-          )}
-          {efficiency !== null && (
-            <span>
-              {t('cookingWorkbench.staminaPerCoin', { ratio: formatStaminaPerCoin(efficiency) })}
-            </span>
-          )}
           {buff}
         </div>
         <div className="flex flex-wrap gap-2 text-sm">
-          <span className="rounded-[8px] bg-bg-panel border border-border px-2.5 py-1 text-xs">
+          <span className="rounded-md bg-bg-panel border border-border px-2.5 py-1 text-xs">
             {getApplianceLabel(recipe.appliance)}
           </span>
-          <span className="rounded-[8px] bg-bg-panel border border-border px-2.5 py-1 text-xs">
+          <span className="rounded-md bg-bg-panel border border-border px-2.5 py-1 text-xs">
             {level || unlock}
           </span>
+          {statusSlot}
           <button
             type="button"
             aria-pressed={learned}
@@ -123,6 +104,7 @@ export function CookingHandbookDetail({
           >
             {t(learned ? 'handbook.unlocked' : 'handbook.markUnlocked')}
           </button>
+          {actionSlot}
         </div>
       </HandbookHero>
 
@@ -133,38 +115,11 @@ export function CookingHandbookDetail({
             : t('cookingWorkbench.noFixedIngredients')}
         </p>
 
-        {/* Unified #113 custom slot picker embedded directly inside detail view */}
-        {onSelectSlot && recipe.ingredients.length > 0 && (
-          <div className="rounded-[8px] border border-border bg-bg-canvas p-3 space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-text-secondary">
-                {t('cookingWorkbench.customSlotTitle', '槽位选材（实时计算成本与性价比）')}
-              </span>
-              {hasCustomSlots && onResetSlots && (
-                <button
-                  type="button"
-                  onClick={onResetSlots}
-                  className="inline-flex items-center gap-1 text-xs text-accent hover:underline"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  {t('cookingWorkbench.resetDishCustom', '恢复默认')}
-                </button>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {recipe.ingredients.map((slot, idx) => (
-                <div key={`${recipe.id}-detail-slot-${idx}`} className="inline-flex items-center gap-1.5">
-                  {idx > 0 && <span className="text-xs font-bold text-text-muted">+</span>}
-                  <CookingSlotPicker
-                    slot={slot}
-                    candidates={slotCandidates[idx]}
-                    selectedId={slotSelections?.[String(idx)] ?? null}
-                    onSelect={(materialId) => onSelectSlot(idx, materialId)}
-                  />
-                </div>
-              ))}
-            </div>
-          </div>
+        {recipe.ingredients.length > 0 && (
+          <details className="rounded-md border border-border bg-bg-canvas p-3 space-y-2 text-xs text-text-secondary">
+            <summary className="cursor-pointer font-semibold text-accent">{t('cookingWorkbench.salePreview')}</summary>
+            <CookingSale key={recipe.id} recipe={recipe} />
+          </details>
         )}
 
         {(detail?.notes ?? []).map((note) => (
@@ -177,7 +132,7 @@ export function CookingHandbookDetail({
           if (!ids.length) return null;
           const open = expanded.includes(index);
           return (
-            <div key={index} className="space-y-2 rounded-[8px] border border-border p-3">
+            <div key={index} className="space-y-2 rounded-md border border-border p-3">
               <h4 className="text-xs font-semibold text-text-secondary">
                 {t('handbook.ingredientSlot', { index: index + 1, count: ids.length })}
               </h4>
@@ -187,8 +142,8 @@ export function CookingHandbookDetail({
                   return (
                     item && (
                       <HandbookLink key={id} icon={item.name} onClick={() => onIngredient(id)}>
-                        {localizedItemName(item.name, item.enName, language)} ·{' '}
-                        {item.price}
+                        {cookingMaterialName(id, item.name, language)}{' '}
+                        · {item.price}
                       </HandbookLink>
                     )
                   );
@@ -205,6 +160,7 @@ export function CookingHandbookDetail({
                     )
                   }
                 >
+                  <DisclosureChevron expanded={open} />
                   {t(open ? 'handbook.collapse' : 'handbook.expand', { count: ids.length })}
                 </button>
               )}

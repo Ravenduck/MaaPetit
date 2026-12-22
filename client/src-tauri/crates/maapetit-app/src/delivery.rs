@@ -1,67 +1,18 @@
 //! Final reports are built from native task statuses, never from callback arrival order.
 use crate::{
-    history::{Outcome, Record},
-    options::items,
+    automatic_targets::{notification, Plan},
+    delivery_history::Source,
+    history::{Outcome, Record, Trigger},
     report::{ReportOutcome, RunReport},
 };
-use maapetit_config::AppConfigState;
+use maapetit_config::{AppConfigState, FishingScene};
 use maapetit_maa::TaskStatus;
 use serde_json::Value;
 
-/// Read the existing desktop notification format without exposing its fields to browsers.
-fn channel(
-    value: &Value,
-    project: Option<&str>,
-) -> Option<maapetit_notification::NotificationConfig> {
-    if value["enabled"] == false {
-        return None;
-    }
-    let opened = maapetit_config::notification(project.unwrap_or_default(), value).ok()?;
-    serde_json::from_value(opened).ok()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum FishingMode {
-    Coastal,
-    InlandLake,
-}
-
-impl FishingMode {
-    pub(super) fn interval(task: &Value) -> Option<(Self, std::time::Duration)> {
-        let (mode, toggle, interval) = match task["taskName"].as_str()? {
-            "fishing_coastal" => (
-                Self::Coastal,
-                "CoastalFishing_IntervalNotify",
-                "CoastalFishing_IntervalMinutes",
-            ),
-            "fishing_inland_lake" => (
-                Self::InlandLake,
-                "InlandLakeFishing_IntervalNotify",
-                "InlandLakeFishing_IntervalMinutes",
-            ),
-            _ => return None,
-        };
-        let options = &task["optionValues"];
-        if options[toggle]["value"] != true {
-            return None;
-        }
-        let minutes = options[interval]["values"]["minutes"]
-            .as_str()
-            .unwrap_or("30")
-            .parse::<u64>()
-            .ok()?;
-        (1..=9999)
-            .contains(&minutes)
-            .then(|| (mode, std::time::Duration::from_secs(60 * minutes)))
-    }
-
-    fn journal(self) -> &'static str {
-        match self {
-            Self::Coastal => "coastal",
-            Self::InlandLake => "inland_lake",
-        }
-    }
-}
+mod automatic;
+pub(super) use automatic::AutomaticDelivery;
+#[cfg(test)]
+pub(super) use automatic::dispatch;
 
 struct FishingEvidence {
     run: String,
@@ -71,19 +22,32 @@ struct FishingEvidence {
 #[derive(Clone, Copy)]
 enum Report {
     Final(Outcome),
-    Progress(FishingMode),
+    Progress(FishingScene),
+    TreeChopping,
 }
 
 /// No paths, arguments, arbitrary user labels, or raw native errors in outbound reports.
 pub(super) struct Summary {
-    weixin: Option<String>,
     report: Option<RunReport>,
     result: Report,
+    trigger: Trigger,
+    run_id: Option<uuid::Uuid>,
     fishing: Option<FishingEvidence>,
 }
 
-impl From<&Record> for Summary {
-    fn from(record: &Record) -> Self {
+impl Summary {
+    pub(super) fn final_run(
+        record: &Record,
+        submitted: Option<&maapetit_maa::SubmittedJobs>,
+    ) -> Self {
+        Self::summarize(record, |id| submitted.and_then(|jobs| jobs.lookup(id)))
+    }
+
+    fn summarize(
+        record: &Record,
+        lookup: impl Fn(i64) -> Option<(usize, Option<maapetit_maa::BuiltinTask>)>,
+    ) -> Self {
+        use crate::report::ReportJob;
         let outcome = match record.outcome {
             Outcome::Completed => Some(ReportOutcome::Completed),
             Outcome::Failed => Some(ReportOutcome::Failed),
@@ -94,10 +58,11 @@ impl From<&Record> for Summary {
         let report = outcome.map(|outcome| {
             let mut succeeded = Vec::new();
             let mut failed = Vec::new();
-            for (index, (_, status)) in record.tasks.iter().enumerate() {
+            for (index, (id, status)) in record.tasks.iter().enumerate() {
+                let (position, task) = lookup(*id).unwrap_or((index + 1, None));
                 match status {
-                    TaskStatus::Succeeded => succeeded.push(index + 1),
-                    TaskStatus::Failed => failed.push(index + 1),
+                    TaskStatus::Succeeded => succeeded.push(ReportJob::new(position, task)),
+                    TaskStatus::Failed => failed.push(ReportJob::new(position, task)),
                     _ => (),
                 }
             }
@@ -110,18 +75,38 @@ impl From<&Record> for Summary {
             .with_jobs(record.expected, succeeded, failed)
         });
         Self {
-            weixin: record.run.weixin.clone(),
             report,
             result: Report::Final(record.outcome),
+            trigger: record.run.trigger,
+            run_id: uuid::Uuid::parse_str(record.run.id()).ok(),
             fishing: None,
         }
     }
 }
 
 impl Summary {
+    pub(super) fn tree_progress(
+        run: &crate::history::Run,
+        minutes: u64,
+        count: Option<maapetit_maa::TreeCount>,
+    ) -> Self {
+        Self {
+            report: Some(RunReport::new(
+                ReportOutcome::TreeChopping(minutes, count),
+                run.trigger,
+                0,
+                0,
+            )),
+            result: Report::TreeChopping,
+            trigger: run.trigger,
+            run_id: uuid::Uuid::parse_str(run.id()).ok(),
+            fishing: None,
+        }
+    }
+
     /// A progress timer belongs to one running fishing task.
     pub(super) fn progress(
-        mode: FishingMode,
+        mode: FishingScene,
         start: i64,
         run: &crate::history::Run,
         task: Option<i64>,
@@ -129,15 +114,17 @@ impl Summary {
         Self {
             report: Some(RunReport::new(
                 match mode {
-                    FishingMode::Coastal => ReportOutcome::Coastal,
-                    FishingMode::InlandLake => ReportOutcome::InlandLake,
+                    FishingScene::Coast => ReportOutcome::Coastal,
+                    FishingScene::Pond => ReportOutcome::InlandLake,
+                    FishingScene::Bazaar => ReportOutcome::BazaarBridge,
                 },
                 run.trigger,
                 start,
                 chrono::Utc::now().timestamp_millis(),
             )),
-            weixin: run.weixin.clone(),
             result: Report::Progress(mode),
+            trigger: run.trigger,
+            run_id: uuid::Uuid::parse_str(run.id()).ok(),
             fishing: task.map(|task| FishingEvidence {
                 run: run.id().into(),
                 tasks: vec![task],
@@ -145,21 +132,21 @@ impl Summary {
         }
     }
 
-    pub(super) fn final_fishing(&mut self, record: &Record, group: &maapetit_maa::TaskGroup) {
-        if group.expected() != group.ids().len() {
+    pub(super) fn final_fishing_evidence(
+        &mut self,
+        record: &Record,
+        evidence: &crate::history::RunEvidence,
+    ) {
+        if !evidence.fishing_complete
+            || evidence.expected != evidence.tasks.len()
+            || evidence.fishing_tasks.is_empty()
+        {
             return;
         }
-        let tasks = group.ids_for_entries(&[
-            "MaaPetit_CoastalFishing",
-            "MaaPetit_InlandLakeFishing",
-            "MaaPetit_BazaarBridgeFishing",
-        ]);
-        self.fishing = tasks
-            .filter(|tasks| !tasks.is_empty())
-            .map(|tasks| FishingEvidence {
-                run: record.run.id().into(),
-                tasks,
-            });
+        self.fishing = Some(FishingEvidence {
+            run: record.run.id().into(),
+            tasks: evidence.fishing_tasks.clone(),
+        });
     }
 
     async fn fishing_stats(
@@ -173,28 +160,63 @@ impl Summary {
         let evidence = self.fishing.as_ref()?;
         let mode = match self.result {
             Report::Progress(mode) => Some(mode.journal()),
-            Report::Final(_) => None,
+            Report::Final(_) | Report::TreeChopping => None,
         };
         maapetit_account::fishing_report_stats(root, &evidence.run, &evidence.tasks, mode).await
     }
 
-    fn enabled(&self, delivery: &Value) -> bool {
-        delivery["enable"] == true
-            && match self.result {
-                Report::Progress(_) => true,
-                Report::Final(outcome) => delivery[outcome.preference()]
-                    .as_bool()
-                    .unwrap_or(!matches!(outcome, Outcome::Stopped)),
-            }
+    pub(super) fn plan(&self, config: &AppConfigState) -> Option<Plan> {
+        if matches!(self.result, Report::Final(Outcome::Skipped)) {
+            return None;
+        }
+        self.report.as_ref()?;
+        Plan::capture(config, &config.snapshot(), self.preference())
     }
 
-    pub(super) async fn send(self, config: &AppConfigState) {
-        self.send_using(config, Self::fishing_stats).await;
+    fn preference(&self) -> Option<&'static str> {
+        match self.result {
+            Report::Progress(_) | Report::TreeChopping => None,
+            Report::Final(Outcome::Completed) => Some("sendWhenComplete"),
+            Report::Final(Outcome::Stopped) => Some("sendWhenStopped"),
+            Report::Final(Outcome::Failed | Outcome::Rejected) => Some("sendWhenError"),
+            Report::Final(Outcome::Skipped) => None,
+        }
+    }
+
+    fn source(&self) -> Source {
+        match self.result {
+            Report::Final(Outcome::Completed) => Source::Completed,
+            Report::Final(Outcome::Stopped) => Source::Stopped,
+            Report::Final(Outcome::Rejected)
+                if matches!(self.trigger, Trigger::Schedule | Trigger::Startup) =>
+            {
+                Source::StartFailed
+            }
+            Report::Final(_) => Source::Failed,
+            Report::Progress(_) => Source::FishingProgress,
+            Report::TreeChopping => Source::TreeChoppingProgress,
+        }
+    }
+
+    pub(super) async fn send(self, config: &AppConfigState, plan: Plan) {
+        self.send_if_current(config, plan, |_| true).await;
+    }
+
+    pub(super) async fn send_if_current(
+        self,
+        config: &AppConfigState,
+        plan: Plan,
+        current: impl Fn(&maapetit_config::Snapshot) -> bool + Send + Sync + 'static,
+    ) {
+        self.send_using(config, plan, current, Self::fishing_stats)
+            .await;
     }
 
     async fn send_using(
         self,
         config: &AppConfigState,
+        plan: Plan,
+        is_current: impl Fn(&maapetit_config::Snapshot) -> bool + Send + Sync + 'static,
         load: impl AsyncFnOnce(
             &Self,
             &std::path::Path,
@@ -204,129 +226,36 @@ impl Summary {
         let Some(report) = self.report.as_ref() else {
             return;
         };
-        let snapshot = config.snapshot();
-        let notification = &snapshot.value["settings"]["externalNotification"];
-        let delivery = &notification["delivery"];
-        let project = config.loaded_project_name();
-        let weixin = current_weixin(self.weixin.as_ref());
-        let original = eligible_targets(notification, project);
-        if !self.enabled(delivery) || (weixin.is_none() && original.is_empty()) {
-            return;
-        }
-        let stats = load(&self, config.data(), delivery).await;
-
-        let current = config.snapshot();
-        let settings = &current.value["settings"];
-        let notification = &settings["externalNotification"];
-        let delivery = &notification["delivery"];
-        if !self.enabled(delivery) || config.loaded_project_name() != project {
-            return;
-        }
-        let targets = eligible_targets(notification, project)
-            .into_iter()
-            .filter(|target| original.contains(target))
-            .collect::<Vec<_>>();
-        let (title, body, qq_markdown) = report.render_delivery(
-            &chrono::Local,
-            settings["language"].as_str(),
-            delivery["detailLevel"] != "compact",
-            delivery["includeFishingStats"] != false,
-            stats.as_ref(),
-            targets.iter().any(uses_qq_markdown),
-        );
-        dispatch(
-            targets.into_iter(),
-            current_weixin(weixin.as_ref()),
-            title,
-            body,
-            qq_markdown,
-        )
-        .await;
-    }
-}
-
-fn current_weixin(original: Option<&String>) -> Option<String> {
-    maapetit_notification::weixin::automatic_recipient().filter(|id| Some(id) == original)
-}
-
-fn eligible_targets(
-    notification: &Value,
-    project: Option<&str>,
-) -> Vec<maapetit_notification::NotificationConfig> {
-    items(&notification["configs"])
-        .iter()
-        .filter_map(|raw| {
-            let target = channel(raw, project)?;
-            let present = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
-            let valid = match target.kind.as_str() {
-                "customWebhook" => present(target.url.as_deref()),
-                "qqBot" => {
-                    present(target.app_id.as_deref())
-                        && present(target.app_secret.as_deref())
-                        && present(target.user_openid.as_deref())
-                }
-                _ => false,
-            };
-            valid.then_some(target)
-        })
-        .collect()
-}
-
-async fn send(
-    notification: &Value,
-    project: Option<&str>,
-    weixin: Option<String>,
-    title: String,
-    body: String,
-) {
-    dispatch(
-        items(&notification["configs"])
-            .iter()
-            .filter_map(|item| channel(item, project))
-            .filter(|target| target.kind != "clawbotLive"),
-        weixin,
-        title,
-        body,
-        None,
-    )
-    .await;
-}
-
-fn uses_qq_markdown(target: &maapetit_notification::NotificationConfig) -> bool {
-    target.kind == "qqBot" && target.format.as_deref() == Some("markdown")
-}
-
-async fn dispatch(
-    targets: impl Iterator<Item = maapetit_notification::NotificationConfig>,
-    weixin: Option<String>,
-    title: String,
-    body: String,
-    qq_markdown: Option<String>,
-) {
-    let channels = targets
-        .map(|mut target| {
-            if uses_qq_markdown(&target) {
-                target.qq_markdown = Some(
-                    qq_markdown
-                        .clone()
-                        .unwrap_or_else(|| maapetit_notification::report_markdown(&title, &body)),
-                );
+        let stats = async {
+            let snapshot = config.snapshot();
+            match self.result {
+                Report::TreeChopping => None,
+                _ => load(&self, config.data(), &notification(&snapshot)["delivery"]).await,
             }
-            target
-        })
-        .chain(weixin.and_then(|id| {
-            serde_json::from_value(serde_json::json!({"type":"clawbotLive", "id":id})).ok()
-        }))
-        .collect();
-    for receipt in maapetit_notification::send_external_notifications(channels, title, body).await {
-        if !receipt.success {
-            log::warn!("Run report delivery failed for {}", receipt.kind);
-        }
+        };
+        AutomaticDelivery::new(plan, self.source(), self.run_id)
+            .submit(config, is_current, stats, |stats, snapshot, markdown| {
+                let delivery = &notification(snapshot)["delivery"];
+                report.render_delivery(
+                    &chrono::Local,
+                    snapshot.value["settings"]["language"].as_str(),
+                    delivery["detailLevel"] != "compact",
+                    delivery["includeFishingStats"] != false,
+                    stats.as_ref(),
+                    markdown,
+                )
+            })
+            .await;
     }
 }
 
 #[derive(Default)]
 struct Catches(std::collections::VecDeque<(String, String)>);
+
+/// Resident assist keeps local history but never sends external notifications.
+pub(super) fn external_notifications(id: &str) -> bool {
+    id != maapetit_maa::EXPLORATION_INSTANCE_ID
+}
 
 impl Catches {
     fn message(
@@ -334,11 +263,10 @@ impl Catches {
         settings: &Value,
         event: maapetit_maa::AgentEventPayload,
     ) -> Option<(String, String)> {
-        let delivery = &settings["externalNotification"]["delivery"];
-        if event.kind != "fishing.radiant_catch"
-            || event.data.mode != "coastal"
-            || delivery["enable"] != true
-            || delivery["sendOnRadiantCatch"] == false
+        let mode = event.data.mode.as_str();
+        if !external_notifications(&event.instance_id)
+            || event.kind != "fishing.radiant_catch"
+            || !matches!(mode, "coastal" | "inland_lake")
         {
             return None;
         }
@@ -350,12 +278,33 @@ impl Catches {
             self.0.pop_front();
         }
         self.0.push_back(key);
-        let (title, fallback, place) = match settings["language"].as_str() {
-            Some("en-US") => ("Radiant Catch", "Radiant fish", "Coastal Patrol"),
-            Some("zh-TW") => ("煥彩魚獲", "煥彩魚", "海岸巡邏"),
-            Some("ja-JP") => ("輝く魚獲", "輝く魚", "海岸巡回"),
-            Some("ko-KR") => ("빛나는 어획", "빛나는 물고기", "해안 순찰"),
-            _ => ("焕彩鱼获", "焕彩鱼", "海岸巡逻"),
+        let (title, fallback, coastal_place, pond_place) = match settings["language"].as_str() {
+            Some("en-US") => (
+                "Radiant Catch",
+                "Radiant fish",
+                "Coastal Patrol",
+                "Pond Auto-Fishing",
+            ),
+            Some("zh-TW") => ("煥彩魚獲", "煥彩魚", "海岸巡邏", "魚塘自動釣魚"),
+            Some("ja-JP") => ("輝く魚獲", "輝く魚", "海岸巡回", "池の自動釣り"),
+            Some("ko-KR") => (
+                "빛나는 어획",
+                "빛나는 물고기",
+                "해안 순찰",
+                "연못 자동 낚시",
+            ),
+            Some("vi-VN") => (
+                "Cá Rực Rỡ",
+                "Cá Rực Rỡ",
+                "Tuần tra bờ biển",
+                "Tự động câu cá ở ao",
+            ),
+            _ => ("焕彩鱼获", "焕彩鱼", "海岸巡逻", "鱼塘自动钓鱼"),
+        };
+        let place = if mode == "inland_lake" {
+            pond_place
+        } else {
+            coastal_place
         };
         // Agent text also enters Markdown and webhook templates.
         let fish = event
@@ -375,12 +324,29 @@ pub(super) async fn radiant(
     config: &AppConfigState,
     events: &mut tokio::sync::broadcast::Receiver<maapetit_maa::AgentEventPayload>,
 ) {
+    let (tx, rx) = tokio::sync::mpsc::channel(32);
+    tokio::join!(collect_catches(config, events, tx), deliver_catches(config, rx));
+}
+
+struct PendingCatch {
+    plan: Plan,
+    title: String,
+    body: String,
+}
+
+async fn collect_catches(
+    config: &AppConfigState,
+    events: &mut tokio::sync::broadcast::Receiver<maapetit_maa::AgentEventPayload>,
+    queue: tokio::sync::mpsc::Sender<PendingCatch>,
+) -> u64 {
+    use tokio::sync::mpsc::error::TrySendError;
+    let mut dropped = 0;
     use tokio::sync::broadcast::error::RecvError;
     let mut catches = Catches::default();
     loop {
         let event = match events.recv().await {
             Ok(event) => event,
-            Err(RecvError::Closed) => return,
+            Err(RecvError::Closed) => return dropped,
             Err(RecvError::Lagged(count)) => {
                 log::warn!("Missed {count} agent notifications");
                 continue;
@@ -388,16 +354,39 @@ pub(super) async fn radiant(
         };
         let snapshot = config.snapshot();
         let settings = &snapshot.value["settings"];
-        if let Some((title, body)) = catches.message(settings, event) {
-            send(
-                &settings["externalNotification"],
-                config.loaded_project_name(),
-                maapetit_notification::weixin::automatic_recipient(),
-                title,
-                body,
+        let Some((title, body)) = catches.message(settings, event) else {
+            continue;
+        };
+        if let Some(plan) = Plan::capture(config, &snapshot, Some("sendOnRadiantCatch")) {
+            match queue.try_send(PendingCatch { plan, title, body }) {
+                Ok(()) => {}
+                Err(TrySendError::Closed(_)) => return dropped,
+                Err(TrySendError::Full(_)) => {
+                    dropped += 1;
+                    log::warn!("Radiant catch queue full, dropped total={dropped}");
+                }
+            }
+        }
+    }
+}
+
+async fn deliver_catches(
+    config: &AppConfigState,
+    mut queue: tokio::sync::mpsc::Receiver<PendingCatch>,
+) {
+    while let Some(PendingCatch { plan, title, body }) = queue.recv().await {
+        AutomaticDelivery::new(plan, Source::RadiantCatch, None)
+            .submit(
+                config,
+                |_| true,
+                std::future::ready((title, body)),
+                |(title, body), _, markdown| {
+                    // Radiant titles already carry their own decoration.
+                    let qq = markdown.then(|| maapetit_notification::report_markdown(&title, &body));
+                    (title, body, qq)
+                },
             )
             .await;
-        }
     }
 }
 
@@ -408,7 +397,7 @@ mod tests {
     use serde_json::json;
 
     #[tokio::test]
-    async fn headless_catches_use_channel_preferences_and_deduplicate() {
+    async fn headless_catches_deduplicate() {
         use maapetit_maa::{AgentEventPayload, CoreEvent, EventBus, RadiantCatchData};
         let bus = EventBus::new(1);
         let mut events = bus.agent_events();
@@ -424,16 +413,13 @@ mod tests {
                 cast_index: Some(3),
             },
         };
+        let mut assist = event.clone();
+        assist.instance_id = maapetit_maa::EXPLORATION_INSTANCE_ID.into();
+        assert!(Catches::default().message(&json!({}), assist).is_none());
         bus.emit(CoreEvent::AgentEvent(event.clone()));
         bus.emit(CoreEvent::FishingStatsChanged);
         let mut catches = Catches::default();
-        let mut settings =
-            json!({"language":"en-US","externalNotification":{"delivery":{"enable":false}}});
-        assert!(catches.message(&settings, event.clone()).is_none());
-        settings["externalNotification"]["delivery"] =
-            json!({"enable":true,"sendOnRadiantCatch":false});
-        assert!(catches.message(&settings, event.clone()).is_none());
-        settings["externalNotification"]["delivery"] = json!({"enable":true});
+        let settings = json!({"language":"en-US"});
         assert_eq!(
             catches.message(&settings, events.try_recv().unwrap()),
             Some(("✨ Radiant Catch ✨".into(), "青鱼 · Coastal Patrol".into()))
@@ -441,9 +427,156 @@ mod tests {
         assert!(catches.message(&settings, event).is_none());
     }
 
+    #[test]
+    fn inland_lake_radiant_messages_use_pond_place_by_language() {
+        use maapetit_maa::{AgentEventPayload, RadiantCatchData};
+        let mut catches = Catches::default();
+        let cases = [
+            ("en-US", "✨ Radiant Catch ✨", "鲤鱼 · Pond Auto-Fishing"),
+            ("zh-TW", "✨ 煥彩魚獲 ✨", "鲤鱼 · 魚塘自動釣魚"),
+            ("ja-JP", "✨ 輝く魚獲 ✨", "鲤鱼 · 池の自動釣り"),
+            ("ko-KR", "✨ 빛나는 어획 ✨", "鲤鱼 · 연못 자동 낚시"),
+            ("vi-VN", "✨ Cá Rực Rỡ ✨", "鲤鱼 · Tự động câu cá ở ao"),
+            ("zh-CN", "✨ 焕彩鱼获 ✨", "鲤鱼 · 鱼塘自动钓鱼"),
+            ("unknown", "✨ 焕彩鱼获 ✨", "鲤鱼 · 鱼塘自动钓鱼"),
+        ];
+        for (index, (language, title, body)) in cases.into_iter().enumerate() {
+            let event = AgentEventPayload {
+                v: 1,
+                event_id: format!("inland-{index}"),
+                instance_id: "one".into(),
+                kind: "fishing.radiant_catch".into(),
+                occurred_at: "now".into(),
+                data: RadiantCatchData {
+                    mode: "inland_lake".into(),
+                    fish_name: Some("鲤鱼".into()),
+                    cast_index: Some(4),
+                },
+            };
+            assert_eq!(
+                catches.message(&json!({ "language": language }), event),
+                Some((title.into(), body.into()))
+            );
+        }
+        let unknown_mode = AgentEventPayload {
+            v: 1,
+            event_id: "bad-mode".into(),
+            instance_id: "one".into(),
+            kind: "fishing.radiant_catch".into(),
+            occurred_at: "now".into(),
+            data: RadiantCatchData {
+                mode: "spot".into(),
+                fish_name: Some("鲤鱼".into()),
+                cast_index: Some(4),
+            },
+        };
+        assert!(catches
+            .message(&json!({ "language": "zh-CN" }), unknown_mode)
+            .is_none());
+    }
+
+    #[test]
+    fn radiant_messages_fall_back_when_fish_name_is_missing() {
+        use maapetit_maa::{AgentEventPayload, RadiantCatchData};
+        let mut catches = Catches::default();
+        let cases = [
+            (
+                "en-US",
+                "coastal",
+                "✨ Radiant Catch ✨",
+                "Radiant fish · Coastal Patrol",
+            ),
+            (
+                "en-US",
+                "inland_lake",
+                "✨ Radiant Catch ✨",
+                "Radiant fish · Pond Auto-Fishing",
+            ),
+            (
+                "zh-TW",
+                "inland_lake",
+                "✨ 煥彩魚獲 ✨",
+                "煥彩魚 · 魚塘自動釣魚",
+            ),
+            (
+                "ja-JP",
+                "inland_lake",
+                "✨ 輝く魚獲 ✨",
+                "輝く魚 · 池の自動釣り",
+            ),
+            (
+                "ko-KR",
+                "inland_lake",
+                "✨ 빛나는 어획 ✨",
+                "빛나는 물고기 · 연못 자동 낚시",
+            ),
+            (
+                "vi-VN",
+                "inland_lake",
+                "✨ Cá Rực Rỡ ✨",
+                "Cá Rực Rỡ · Tự động câu cá ở ao",
+            ),
+            (
+                "zh-CN",
+                "inland_lake",
+                "✨ 焕彩鱼获 ✨",
+                "焕彩鱼 · 鱼塘自动钓鱼",
+            ),
+            ("unknown", "coastal", "✨ 焕彩鱼获 ✨", "焕彩鱼 · 海岸巡逻"),
+        ];
+        for (index, (language, mode, title, body)) in cases.into_iter().enumerate() {
+            let event = AgentEventPayload {
+                v: 1,
+                event_id: format!("missing-name-{index}"),
+                instance_id: "one".into(),
+                kind: "fishing.radiant_catch".into(),
+                occurred_at: "now".into(),
+                data: RadiantCatchData {
+                    mode: mode.into(),
+                    fish_name: None,
+                    cast_index: Some(1),
+                },
+            };
+            assert_eq!(
+                catches.message(&json!({ "language": language }), event),
+                Some((title.into(), body.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn inland_lake_catches_deduplicate_by_instance_and_event_id() {
+        use maapetit_maa::{AgentEventPayload, RadiantCatchData};
+        let mut catches = Catches::default();
+        let settings = json!({"language":"zh-CN"});
+        let event = AgentEventPayload {
+            v: 1,
+            event_id: "inland-dup".into(),
+            instance_id: "one".into(),
+            kind: "fishing.radiant_catch".into(),
+            occurred_at: "now".into(),
+            data: RadiantCatchData {
+                mode: "inland_lake".into(),
+                fish_name: Some("鲤鱼".into()),
+                cast_index: Some(4),
+            },
+        };
+        assert_eq!(
+            catches.message(&settings, event.clone()),
+            Some(("✨ 焕彩鱼获 ✨".into(), "鲤鱼 · 鱼塘自动钓鱼".into()))
+        );
+        assert!(catches.message(&settings, event.clone()).is_none());
+        let mut next_cast = event;
+        next_cast.event_id = "inland-dup-2".into();
+        assert_eq!(
+            catches.message(&settings, next_cast),
+            Some(("✨ 焕彩鱼获 ✨".into(), "鲤鱼 · 鱼塘自动钓鱼".into()))
+        );
+    }
+
     #[tokio::test]
     async fn radiant_delivery_reaches_only_the_enabled_local_webhook() {
-        use axum::{Json, Router, routing::post};
+        use axum::{routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
@@ -454,18 +587,41 @@ mod tests {
             }),
         );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let notification = json!({"configs":[
+        let section = json!({"delivery":{"enable":true},"configs":[
             {"type":"customWebhook","id":"disabled","enabled":false,"url":url,"body":r#"{"text":"disabled"}"#},
             {"type":"customWebhook","id":"channel","url":url,"body":r#"{"title":"{title}","text":"{content}"}"#}
         ]});
-        send(
-            &notification,
-            None,
-            None,
-            "✨ 焕彩鱼获 ✨".into(),
-            "青鱼 · 海岸巡逻".into(),
-        )
-        .await;
+        use maapetit_maa::{AgentEventPayload, CoreEvent, EventBus, RadiantCatchData};
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        config
+            .commit(
+                0,
+                json!({
+                    "version":"1.0","instances":[],
+                    "settings":{"externalNotification":section},
+                }),
+            )
+            .unwrap();
+        crate::automatic_targets::approve_local_receivers(&config);
+        let bus = EventBus::new(1);
+        let mut events = bus.agent_events();
+        bus.emit(CoreEvent::AgentEvent(AgentEventPayload {
+            v: 1,
+            event_id: "catch".into(),
+            instance_id: "one".into(),
+            kind: "fishing.radiant_catch".into(),
+            occurred_at: "now".into(),
+            data: RadiantCatchData {
+                mode: "coastal".into(),
+                fish_name: Some("青鱼".into()),
+                cast_index: Some(3),
+            },
+        }));
+        drop(bus);
+        radiant(&config, &mut events).await;
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
         server.abort();
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -474,22 +630,199 @@ mod tests {
         assert!(rx.try_recv().is_err());
     }
 
-    #[test]
-    fn persisted_webhook_fields_are_decoded_before_dispatch() {
-        let mut raw = json!({"id":"a","type":"customWebhook","url":"enc:v1:JSwhXT11e2YjMSIsJCUqYEQjFwA8DBA="});
+    #[tokio::test]
+    async fn radiant_delivers_inland_lake_once_and_respects_switch_off() {
+        use axum::{routing::post, Json, Router};
+        use maapetit_maa::{AgentEventPayload, CoreEvent, EventBus, RadiantCatchData};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let router = Router::new().route(
+            "/",
+            post(move |Json(message): Json<Value>| async move {
+                tx.send(message).await.unwrap();
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        let commit = |send_catch: bool| {
+            config
+                .commit(
+                    config.snapshot().revision,
+                    json!({
+                        "version":"1.0","instances":[],
+                        "settings":{
+                            "language":"zh-CN",
+                            "externalNotification":{
+                                "delivery":{"enable":true,"sendOnRadiantCatch":send_catch},
+                                "configs":[{"type":"customWebhook","id":"channel","url":url,
+                                    "body":r#"{"title":"{title}","text":"{content}"}"#}]
+                            }
+                        },
+                    }),
+                )
+                .unwrap();
+        };
+        let event = AgentEventPayload {
+            v: 1,
+            event_id: "inland-delivery".into(),
+            instance_id: "one".into(),
+            kind: "fishing.radiant_catch".into(),
+            occurred_at: "now".into(),
+            data: RadiantCatchData {
+                mode: "inland_lake".into(),
+                fish_name: Some("鲤鱼".into()),
+                cast_index: Some(4),
+            },
+        };
+        let emit = || {
+            let bus = EventBus::new(1);
+            let events = bus.agent_events();
+            bus.emit(CoreEvent::AgentEvent(event.clone()));
+            bus.emit(CoreEvent::AgentEvent(event.clone()));
+            drop(bus);
+            events
+        };
+
+        commit(true);
+        crate::automatic_targets::approve_local_receivers(&config);
+        let mut events = emit();
+        radiant(&config, &mut events).await;
         assert_eq!(
-            channel(&raw, Some("MaaPetit")).unwrap().url.as_deref(),
-            Some("https://example.invalid")
+            rx.try_recv().unwrap(),
+            json!({"title":"✨ 焕彩鱼获 ✨","text":"鲤鱼 · 鱼塘自动钓鱼"})
         );
-        raw["enabled"] = json!(false);
-        assert!(channel(&raw, Some("MaaPetit")).is_none());
-        assert!(
-            channel(
-                &json!({"id":"b","type":"qqBot","appSecret":"enc:v1:!!"}),
-                None
-            )
-            .is_none()
+        assert!(rx.try_recv().is_err());
+
+        // Stall the consumer until after the original channel has been replaced.
+        let (queue, pending) = tokio::sync::mpsc::channel(1);
+        let bus = EventBus::new(8);
+        let mut events = bus.agent_events();
+        let mut second = event.clone();
+        second.event_id = "second".into();
+        for item in [event.clone(), event.clone(), second] {
+            bus.emit(CoreEvent::AgentEvent(item));
+        }
+        drop(bus);
+        assert_eq!(collect_catches(&config, &mut events, queue).await, 1);
+        let snapshot = config.snapshot();
+        let mut next = snapshot.value.as_ref().clone();
+        next["settings"]["externalNotification"]["configs"][0] = json!({
+            "type":"customWebhook", "id":"replacement", "url":url, "body":"{}"
+        });
+        config.commit(snapshot.revision, next).unwrap();
+        deliver_catches(&config, pending).await;
+        assert!(rx.try_recv().is_err());
+
+        commit(false);
+        let mut events = emit();
+        radiant(&config, &mut events).await;
+        assert!(rx.try_recv().is_err());
+
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn named_failures_send_once_per_run_in_both_layouts() {
+        use axum::{routing::post, Json, Router};
+        use maapetit_maa::BuiltinTask;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let router = Router::new().route(
+            "/",
+            post(move |Json(message): Json<Value>| async move {
+                tx.send(message).await.unwrap();
+            }),
         );
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        let mut record = Run::new("private-instance", Trigger::Manual).finish(Err(Outcome::Failed));
+        record.expected = 8;
+        record.tasks = [91, 23, 32, 9, 4, 2, 1]
+            .map(|id| (id, TaskStatus::Failed))
+            .into();
+        // Position 1 was never admitted. Only submitted identities can supply a name.
+        let lookup = |id| match id {
+            91 => Some((2, BuiltinTask::named("claim_mail"))),
+            23 => Some((3, BuiltinTask::named("claim_mail"))),
+            32 => Some((4, None)),
+            9 => Some((5, BuiltinTask::named("tree_chopping"))),
+            4 => Some((6, None)),
+            _ => None,
+        };
+        for detail in ["compact", "detailed"] {
+            config.commit(config.snapshot().revision,json!({"version":"1.0","instances":[],"settings":{
+                "language":"zh-CN","externalNotification":{"delivery":{"enable":true,"sendWhenError":true,"detailLevel":detail},
+                "configs":[42,"bad",[],null,{"type":"customWebhook","id":"local","url":url,"body":r#"{"text":"{content}"}"#}]}
+            }})).unwrap();
+            crate::automatic_targets::approve_local_receivers(&config);
+            let summary = Summary::summarize(&record, lookup);
+            let plan = summary.plan(&config).unwrap();
+            summary.send(&config, plan).await;
+            let payload = rx.try_recv().unwrap();
+            let body = payload["text"].as_str().unwrap();
+            assert!(
+                body.contains(
+                    "#2 领取飞件箱、#3 领取飞件箱、#4、#5 自动砍树、#6（另 2 项）"
+                ),
+                "{body}"
+            );
+            assert!(!body.contains("private-instance"));
+            assert!(rx.try_recv().is_err());
+        }
+        record.outcome = Outcome::Stopped;
+        let stopped = Summary::summarize(&record, lookup);
+        assert!(stopped.plan(&config).is_none());
+        assert!(stopped
+            .report
+            .unwrap()
+            .render(&chrono::Utc, Some("en-US"), true, false, None)
+            .1
+            .contains("#5 Auto Tree Chopping"));
+        record.outcome = Outcome::Rejected;
+        assert!(!Summary::summarize(&record, lookup)
+            .report
+            .unwrap()
+            .render(&chrono::Utc, None, true, false, None)
+            .1
+            .contains("#2"));
+        server.abort();
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn named_successes_preserve_builtin_labels_and_fallback_positions() {
+        use maapetit_maa::BuiltinTask;
+        let mut record = Run::new("private-instance", Trigger::Manual).finish(Err(Outcome::Stopped));
+        record.expected = 3;
+        record.tasks = [
+            (101, TaskStatus::Succeeded),
+            (102, TaskStatus::Succeeded),
+            (103, TaskStatus::Failed),
+        ]
+        .into();
+        let lookup = |id| match id {
+            101 => Some((1, BuiltinTask::named("fishing_coastal"))),
+            102 => Some((2, None)),
+            103 => Some((3, BuiltinTask::named("claim_mail"))),
+            _ => None,
+        };
+        let report = Summary::summarize(&record, lookup).report.unwrap();
+        for detailed in [false, true] {
+            let (_, zh) = report.render(&chrono::Utc, Some("zh-CN"), detailed, false, None);
+            assert!(zh.contains("#1 海岸巡逻自动钓鱼、#2"), "{zh}");
+            assert!(zh.contains("#3 领取飞件箱"), "{zh}");
+            assert!(!zh.contains("private-instance"), "{zh}");
+            let (_, en) = report.render(&chrono::Utc, Some("en-US"), detailed, false, None);
+            assert!(en.contains("#1 Coastal Patrol Auto-Fishing, #2"), "{en}");
+            assert!(en.contains("#3 Claim Mailbox"), "{en}");
+        }
     }
 
     #[test]
@@ -501,25 +834,69 @@ mod tests {
             Outcome::Rejected,
         ] {
             let record = Run::new("one", Trigger::Manual).finish(Err(outcome));
-            let report = Summary::from(&record);
-            assert!(!report.enabled(&json!({"enable":false})));
-            assert_eq!(report.enabled(&json!({"enable":true,"sendWhenComplete":false,"sendWhenError":false,"sendWhenStopped":true})),outcome==Outcome::Stopped);
+            let report = Summary::final_run(&record, None);
+            let enabled = |delivery| {
+                crate::automatic_targets::allows(&json!({"delivery":delivery}), report.preference())
+            };
+            assert!(!enabled(json!({"enable":false})));
             assert_eq!(
-                report
-                    .enabled(&json!({"enable":true,"sendWhenComplete":true,"sendWhenError":false})),
+                enabled(
+                    json!({"enable":true,"sendWhenComplete":false,"sendWhenError":false,"sendWhenStopped":true})
+                ),
+                outcome == Outcome::Stopped
+            );
+            assert_eq!(
+                enabled(json!({"enable":true,"sendWhenComplete":true,"sendWhenError":false})),
                 outcome == Outcome::Completed
             );
             assert_eq!(
-                report
-                    .enabled(&json!({"enable":true,"sendWhenComplete":false,"sendWhenError":true})),
+                enabled(json!({"enable":true,"sendWhenComplete":false,"sendWhenError":true})),
                 matches!(outcome, Outcome::Failed | Outcome::Rejected)
             );
         }
     }
 
+    #[test]
+    fn bazaar_interval_is_opt_in_and_bounded() {
+        let mut task = json!({"taskName":"fishing_bazaar_bridge","optionValues":{}});
+        assert!(maapetit_config::progress_interval(&task).is_none());
+        task["optionValues"]["BazaarFishing_IntervalNotify"]["value"] = json!(true);
+        assert_eq!(
+            maapetit_config::progress_interval(&task),
+            Some((
+                maapetit_config::ProgressKind::Fishing(FishingScene::Bazaar),
+                std::time::Duration::from_secs(1800)
+            ))
+        );
+        for input in [
+            json!("0"),
+            json!("10000"),
+            json!("1.5"),
+            json!(" 30"),
+            json!(30),
+            Value::Null,
+        ] {
+            task["optionValues"]["BazaarFishing_IntervalMinutes"]["values"]["minutes"] = input;
+            assert!(maapetit_config::progress_interval(&task).is_none());
+        }
+        for minutes in [1, 9999] {
+            task["optionValues"]["BazaarFishing_IntervalMinutes"]["values"]["minutes"] =
+                json!(minutes.to_string());
+            assert_eq!(
+                maapetit_config::progress_interval(&task),
+                Some((
+                    maapetit_config::ProgressKind::Fishing(FishingScene::Bazaar),
+                    std::time::Duration::from_secs(60 * minutes)
+                ))
+            );
+        }
+        task["optionValues"]["BazaarFishing_IntervalNotify"]["value"] = json!(false);
+        assert!(maapetit_config::progress_interval(&task).is_none());
+    }
+
     #[tokio::test]
     async fn final_webhook_uses_owned_counts_and_still_sends_without_statistics() {
-        use axum::{Json, Router, routing::post};
+        use axum::{routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
@@ -560,7 +937,7 @@ mod tests {
         let mut revision = 0;
         let mut main_report = None;
         for (run, include, busy, counts) in [
-            ("owned-run", true, false, Some("Casts 3 · Catches 1")),
+            ("owned-run", true, false, Some("Catches 1 / Casts 3")),
             ("missing-run", true, false, None),
             ("owned-run", false, false, None),
             ("owned-run", true, true, None),
@@ -589,31 +966,30 @@ mod tests {
                     }),
                 )
                 .unwrap();
-            let mut report = Summary::from(&record);
-            report.weixin = None;
+            crate::automatic_targets::approve_local_receivers(&config);
+            let mut report = Summary::final_run(&record, None);
             report.fishing = Some(FishingEvidence {
                 run: run.into(),
                 tasks: vec![7],
             });
-            report.send(&config).await;
+            let plan = report.plan(&config).unwrap();
+            report.send(&config, plan).await;
             let message = rx.try_recv().unwrap();
             drop(lock);
-            assert!(
-                message["title"]
-                    .as_str()
-                    .unwrap()
-                    .ends_with(" · Manual · Completed")
-            );
+            assert!(message["title"]
+                .as_str()
+                .unwrap()
+                .starts_with("Completed · Manual · "));
             let mut lines = message["text"].as_str().unwrap().lines();
             let main = lines.next().unwrap();
             assert!(main.contains("about"));
             assert_eq!(main, &*main_report.get_or_insert_with(|| main.to_owned()));
             let appendix: Vec<_> = lines.collect();
-            assert_eq!(appendix.last(), Some(&"MaaPetit"));
+            assert_eq!(appendix.last(), Some(&"Regards, MaaPetit"));
             if let Some(counts) = counts {
                 assert!(appendix.iter().any(|line| line.contains(counts)));
             } else {
-                assert_eq!(appendix, ["MaaPetit"]);
+                assert_eq!(appendix, ["", "Regards, MaaPetit"]);
             }
         }
 
@@ -624,8 +1000,279 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bazaar_progress_and_final_share_owned_counts_across_local_receivers() {
+        use axum::{extract::OriginalUri, routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().fallback(post(
+            move |uri: OriginalUri, Json(body): Json<Value>| async move {
+                tx.send((uri.path().to_owned(), body)).unwrap();
+            },
+        ));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let ledger = root.join("config/fishing_stats");
+        std::fs::create_dir_all(&ledger).unwrap();
+        std::fs::File::create(ledger.join("store.lock")).unwrap();
+        let run = Run::new("bazaar", Trigger::Manual);
+        let active = maapetit_account::track_fishing_run(run.id());
+        let write_ledger = |status: &str, catches: u64| {
+            let row = |id: &str, mode: &str, status: &str, owner: &str, job: i64, catches: u64| {
+                json!({
+                    "session_id": id, "mode": mode, "status": status, "casts": catches + 1,
+                    "catches": catches, "meta":{"maa_run_id":owner,"maa_task_id":job}
+                })
+            };
+            let sessions = [
+                row("bazaar", "bazaar_bridge", status, run.id(), 7, catches),
+                row("prior-run", "bazaar_bridge", "running", "other", 7, 99),
+                row("other-job", "bazaar_bridge", "running", run.id(), 8, 98),
+            ];
+            std::fs::write(
+                ledger.join("default.json"),
+                json!({
+                    "schema_version":1,"days":{"today":{"sessions":sessions}}
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+        let config = AppConfigState::open(&root, &root);
+        let settings = |include: bool| {
+            json!({
+                "version":"1.0", "instances":[], "settings":{
+                    "language":"en-US", "externalNotification":{
+                        "delivery":{"enable":true,"sendWhenComplete":true,"includeFishingStats":include},
+                        "configs": [
+                            {"type":"customWebhook","id":"one","url":format!("{base}/one"),
+                                "body":r#"{"title":"{title}","text":"{content}"}"#},
+                            {"type":"customWebhook","id":"two","url":format!("{base}/two"),
+                                "body":r#"{"title":"{title}","text":"{content}"}"#},
+                            {"type":"customWebhook","id":"off","enabled":false,"url":format!("{base}/off")}
+                        ]
+                    }
+                }
+            })
+        };
+        let mut expect_delivery = |heading: &str, content: Option<&str>| {
+            let (first, message) = rx.try_recv().unwrap();
+            let (second, copy) = rx.try_recv().unwrap();
+            assert_eq!(
+                std::collections::BTreeSet::from([first.as_str(), second.as_str()]),
+                std::collections::BTreeSet::from(["/one", "/two"])
+            );
+            assert_eq!(message, copy);
+            assert!(message["title"].as_str().unwrap().starts_with(heading));
+            let body = message["text"].as_str().unwrap();
+            if let Some(content) = content {
+                assert!(body.contains(content), "{body}");
+            } else {
+                assert!(
+                    !body.contains("Casts") && !body.contains("temporarily unavailable"),
+                    "{body}"
+                );
+            }
+            assert!(rx.try_recv().is_err());
+        };
+        let revision = config.commit(0, settings(true)).unwrap();
+        crate::automatic_targets::approve_local_receivers(&config);
+        let progress =
+            |job| Summary::progress(FishingScene::Bazaar, run.started_at, &run, job);
+        let heading = "Galactic Bazaar Bridge fishing progress";
+        write_ledger("running", 4);
+        let summary = progress(Some(7));
+        let plan = summary.plan(&config).unwrap();
+        summary.send(&config, plan).await;
+        expect_delivery(heading, Some("Catches 4 / Casts 5"));
+
+        let summary = progress(Some(42));
+        let plan = summary.plan(&config).unwrap();
+        summary.send(&config, plan).await;
+        expect_delivery(heading, Some("temporarily unavailable"));
+
+        let revision = config.commit(revision, settings(false)).unwrap();
+        let summary = progress(Some(7));
+        let plan = summary.plan(&config).unwrap();
+        summary.send(&config, plan).await;
+        expect_delivery(heading, None);
+
+        for running in [false, true] {
+            let tree = Summary::tree_progress(&run, 30, Some(maapetit_maa::TreeCount::Points(47)));
+            let plan = tree.plan(&config).unwrap();
+            tree.send_using(
+                &config,
+                plan,
+                move |_| running,
+                async |_, _, _| panic!("unexpected ledger read"),
+            )
+            .await;
+        }
+        expect_delivery(
+            "Auto tree chopping progress",
+            Some("Task still running · Timer: 30 min\nChopping points completed: 47"),
+        );
+
+        config.commit(revision, settings(true)).unwrap();
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let alive = std::sync::Arc::new(AtomicBool::new(true));
+        let status = alive.clone();
+        let summary = progress(Some(7));
+        let plan = summary.plan(&config).unwrap();
+        summary
+            .send_using(
+                &config,
+                plan,
+                move |_| status.load(Ordering::SeqCst),
+                async |summary, root, delivery| {
+                    let stats = summary.fishing_stats(root, delivery).await;
+                    assert!(stats.is_some());
+                    alive.store(false, Ordering::SeqCst);
+                    stats
+                },
+            )
+            .await;
+
+        write_ledger("completed", 5);
+        let run_id = run.id().to_owned();
+        drop(active);
+        let record = run.finish(Err(Outcome::Completed));
+        let mut summary = Summary::final_run(&record, None);
+        summary.fishing = Some(FishingEvidence {
+            run: run_id,
+            tasks: vec![7],
+        });
+        let plan = summary.plan(&config).unwrap();
+        summary.send(&config, plan).await;
+        expect_delivery("Completed", Some("Catches 5 / Casts 6"));
+        server.abort();
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn fishing_interval_must_still_belong_to_the_run_after_stats_and_at_submission() {
+        use crate::runner::ProgressInterval;
+        use axum::{routing::post, Router};
+        use std::sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        };
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let router = Router::new().route("/", post(move || async move { tx.send(()).unwrap() }));
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let config = AppConfigState::open(&root, &root);
+        let save = |value| config.commit(config.snapshot().revision, value).unwrap();
+        for (name, prefix, mode) in [
+            ("fishing_coastal", "CoastalFishing", FishingScene::Coast),
+            (
+                "fishing_inland_lake",
+                "InlandLakeFishing",
+                FishingScene::Pond,
+            ),
+            (
+                "fishing_bazaar_bridge",
+                "BazaarFishing",
+                FishingScene::Bazaar,
+            ),
+        ] {
+            let toggle = format!("{prefix}_IntervalNotify");
+            let input = format!("{prefix}_IntervalMinutes");
+            let mut task = json!({"id":"fish","taskName":name,"optionValues":{}});
+            task["optionValues"][&toggle] = json!({"value":true});
+            task["optionValues"][&input] = json!({"values":{"minutes":"10"}});
+            let settings = json!({
+                "version":"1.0","instances":[{"id":"test","tasks":[task]}],
+                "settings":{"externalNotification":{
+                    "delivery":{"enable":true},
+                    "configs":[{"type":"customWebhook","id":"stable","url":url,"body":"{}"}]
+                }}
+            });
+            let run = Run::new("test", Trigger::Manual);
+            for change in [
+                "unchanged",
+                "off",
+                "period",
+                "off_on",
+                "period_restored",
+                "other_task",
+                "recreated",
+                "stopped",
+                "queue_only",
+            ] {
+                save(settings.clone());
+                crate::automatic_targets::approve_local_receivers(&config);
+                let interval =
+                    ProgressInterval::capture(&config.snapshot(), "test", "fish").unwrap();
+                let running = Arc::new(AtomicBool::new(true));
+                let owner = running.clone();
+                let current = interval.guard("test", "fish", move || owner.load(Ordering::SeqCst));
+                let summary = Summary::progress(mode, run.started_at, &run, Some(7));
+                let plan = summary.plan(&config).unwrap();
+                summary
+                    .send_using(&config, plan, current, async |_, _, _| {
+                        // The report owns the old run while this statistics read is pending.
+                        let mut next = settings.clone();
+                        let tasks = &mut next["instances"][0]["tasks"];
+                        match change {
+                            "off" | "off_on" => {
+                                tasks[0]["optionValues"][&toggle]["value"] = json!(false)
+                            }
+                            "period" | "period_restored" => {
+                                tasks[0]["optionValues"][&input]["values"]["minutes"] = json!("20");
+                            }
+                            "other_task" => tasks[0]["id"] = json!("other"),
+                            "recreated" => *tasks = json!([]),
+                            "stopped" => running.store(false, Ordering::SeqCst),
+                            "queue_only" => tasks[0]["enabled"] = json!(false),
+                            _ => {}
+                        }
+                        save(next);
+                        if matches!(change, "off_on" | "period_restored" | "recreated") {
+                            save(settings.clone());
+                        }
+                        None
+                    })
+                    .await;
+                if matches!(change, "unchanged" | "queue_only") {
+                    assert_eq!(rx.try_recv(), Ok(()), "{name} {change}");
+                }
+                assert!(rx.try_recv().is_err(), "{name} {change}: unexpected POST");
+            }
+
+            // The stats and resolution checks passed. Revoke while the prepared
+            // target is queued. It must not submit even after an immediate undo.
+            let snapshot = config.snapshot();
+            let permit = ProgressInterval::capture(&snapshot, "test", "fish")
+                .unwrap()
+                .guard("test", "fish", || true);
+            let targets = Plan::capture(&config, &snapshot, None)
+                .unwrap()
+                .resolve(&config, &snapshot, permit);
+            assert_eq!(targets.len(), 1);
+            let mut off = settings.clone();
+            off["instances"][0]["tasks"][0]["optionValues"][&toggle]["value"] = json!(false);
+            save(off);
+            save(settings);
+            let result = dispatch(targets, "progress".into(), "old".into(), None).await;
+            assert_eq!(
+                serde_json::to_value(&result[0]).unwrap()["status"],
+                "not_attempted"
+            );
+            assert!(rx.try_recv().is_err(), "{name}: revoked after resolution");
+        }
+        server.abort();
+        drop(config);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
     async fn changed_receivers_and_preferences_are_rechecked_after_reading() {
-        use axum::{Json, Router, extract::OriginalUri, routing::post};
+        use axum::{extract::OriginalUri, routing::post, Json, Router};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -652,15 +1299,26 @@ mod tests {
             })
         };
         let revision = config.commit(0, config_value(false)).unwrap();
-        let mut run = Run::new("test", Trigger::Manual);
-        run.weixin = None;
-        let summary = Summary::progress(FishingMode::InlandLake, run.started_at, &run, Some(1));
+        crate::automatic_targets::approve_local_receivers(&config);
+        let run = Run::new("test", Trigger::Manual);
+        let summary = Summary::progress(FishingScene::Pond, run.started_at, &run, Some(1));
+        let plan = summary.plan(&config).unwrap();
         summary
-            .send_using(&config, async |_, _, delivery| {
-                assert_eq!(delivery["includeFishingStats"], true);
-                config.commit(revision, config_value(true)).unwrap();
-                None
-            })
+            .send_using(
+                &config,
+                plan,
+                |_| true,
+                async |_, _, delivery| {
+                    assert_eq!(delivery["includeFishingStats"], true);
+                    let next = config.commit(revision, config_value(true)).unwrap();
+                    // Reverting the address must not resurrect the original recipient.
+                    let mut reverted = config_value(false);
+                    reverted["settings"]["externalNotification"]["delivery"]
+                        ["includeFishingStats"] = json!(false);
+                    config.commit(next, reverted).unwrap();
+                    None
+                },
+            )
             .await;
         let (recipient, message) = rx.try_recv().unwrap();
         assert_eq!(recipient, "/stable");
@@ -675,26 +1333,20 @@ mod tests {
     #[tokio::test]
     async fn missing_evidence_and_disabled_statistics_leave_the_report_enabled() {
         let record = Run::new("one", Trigger::Manual).finish(Err(Outcome::Completed));
-        let mut report = Summary::from(&record);
+        let mut report = Summary::final_run(&record, None);
         let delivery = json!({"enable":true});
-        assert!(report.enabled(&delivery));
-        assert!(
-            report
-                .fishing_stats(std::path::Path::new(""), &delivery)
-                .await
-                .is_none()
-        );
+        assert!(report
+            .fishing_stats(std::path::Path::new(""), &delivery)
+            .await
+            .is_none());
         report.fishing = Some(FishingEvidence {
             run: "test".into(),
             tasks: vec![41],
         });
         let delivery = json!({"enable":true,"includeFishingStats":false});
-        assert!(report.enabled(&delivery));
-        assert!(
-            report
-                .fishing_stats(std::path::Path::new(""), &delivery)
-                .await
-                .is_none()
-        );
+        assert!(report
+            .fishing_stats(std::path::Path::new(""), &delivery)
+            .await
+            .is_none());
     }
 }

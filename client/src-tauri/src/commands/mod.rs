@@ -4,6 +4,9 @@
 //! 在此注册 IPC 命令。运行计划、配置提交和原生资源的生命周期由共享库管理。
 
 mod core_bridge;
+mod mac_update;
+mod recording_files;
+pub(crate) mod task_video;
 pub(crate) mod minimap;
 mod minimap_logic;
 pub(crate) mod overlay;
@@ -14,8 +17,11 @@ pub(crate) mod window_pin;
 /// Keep the IPC surface in the desktop adapter. The application only installs it.
 pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        #[cfg(windows)]
+        crate::resize::set_main_canvas,
         core_bridge::aggregator_fetch,
         core_bridge::aggregator_mutate,
+        core_bridge::aggregator_prepare,
         core_bridge::aggregator_get_icon,
         core_bridge::aggregator_cache_status,
         core_bridge::aggregator_clear_cache,
@@ -23,9 +29,19 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::read_album_sync,
         core_bridge::get_redeem_codes_state,
         core_bridge::set_redeem_code_status,
+        core_bridge::get_cuisine_record,
+        core_bridge::update_cuisine_record,
+        core_bridge::get_ingredient_groups,
+        core_bridge::update_ingredient_groups,
+        task_video::task_video_settings,
+        task_video::task_recordings,
+        task_video::task_recording_directory,
         core_bridge::get_fishing_stats,
+        core_bridge::resolve_bot_stats_account,
+        core_bridge::get_fishing_stats_readonly,
         core_bridge::clear_fishing_stats,
         core_bridge::reset_flick_calibration,
+        core_bridge::reset_cast_aim_calibration,
         core_bridge::get_harvest_stats,
         core_bridge::clear_harvest_stats,
         core_bridge::delete_stats_account,
@@ -35,11 +51,26 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         overlay::fishing::window::fishing_overlay_begin_drag,
         overlay::fishing::window::fishing_overlay_finish_drag,
         overlay::fishing::window::fishing_overlay_focus_game,
+        overlay::star_order::sync_star_order_reminder,
+        #[cfg(windows)]
+        overlay::story_auction::story_auction_copy,
+        #[cfg(windows)]
+        overlay::story_auction::story_auction_preview,
+        #[cfg(windows)]
+        overlay::story_auction::story_auction_close,
+        #[cfg(windows)]
+        overlay::story_auction::automation::story_auction_auto_run,
+        #[cfg(windows)]
+        overlay::story_auction::automation::story_auction_auto_stop,
         overlay::debug::sync_debug_overlay,
         overlay::debug::set_debug_overlay_size,
         overlay::debug::debug_overlay_drag_start,
         overlay::debug::debug_overlay_drag_end,
         overlay::debug::get_debug_overlay_options,
+        crate::debug_export::export_debug_island,
+        crate::debug_trace::read_debug_trace,
+        crate::island_trace::island_trace_mark,
+        crate::debug_incidents::debug_incidents,
         overlay::debug::get_debug_overlay_snapshot,
         overlay::debug::push_debug_overlay_ui_log,
         overlay::debug::clear_debug_overlay_logs,
@@ -47,6 +78,10 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::save_user_route,
         core_bridge::delete_user_route,
         // Maa 核心命令
+        core_bridge::qq_stats_reply,
+        core_bridge::qq_start_result,
+        core_bridge::qq_start_check,
+        core_bridge::qq_start_claim,
         core_bridge::maa_init,
         core_bridge::maa_set_resource_dir,
         core_bridge::maa_get_version,
@@ -74,6 +109,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::maa_stop_task,
         core_bridge::maa_override_pipeline,
         core_bridge::maa_is_running,
+        overlay::radiant::show_radiant_catch,
         core_bridge::maa_post_click,
         core_bridge::maa_post_screencap,
         core_bridge::maa_get_cached_image,
@@ -117,6 +153,8 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::check_mirrorchyan_update,
         // 更新安装命令
         core_bridge::begin_update_install,
+        mac_update::install_mac_update,
+        mac_update::cancel_mac_update,
         core_bridge::end_update_install,
         core_bridge::extract_zip,
         core_bridge::check_changes_json,
@@ -133,18 +171,30 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::download_file,
         core_bridge::cancel_download,
         // 外部通知命令
+        core_bridge::subscription_notification_available,
+        core_bridge::begin_subscription_notification,
+        core_bridge::submit_subscription_notification,
+        core_bridge::cancel_subscription_notification,
+        core_bridge::private_webhook_access,
         core_bridge::send_external_notifications,
         core_bridge::send_external_notifications_v2,
         core_bridge::test_external_notification,
         core_bridge::test_external_notification_v2,
+        core_bridge::desktop_notification,
+        core_bridge::notification_delivery_history,
         core_bridge::qq_bind_start,
         core_bridge::qq_bind_poll,
+        core_bridge::qq_botkey_start,
+        core_bridge::qq_botkey_poll,
+        core_bridge::qq_botkey_cancel,
         // 系统相关命令
         system::set_mouse_hotkeys,
         system::is_elevated,
         system::is_workstation_locked,
         system::is_autostart,
         system::get_start_instance,
+        system::claim_desktop_startup,
+        system::cancel_desktop_startup,
         system::has_quit_after_run_flag,
         system::restart_app,
         system::restart_as_admin,
@@ -163,6 +213,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         system::get_arch,
         system::get_os,
         system::get_system_info,
+        system::directml_adapters,
         system::pair_web,
         system::render_pairing_qr,
         system::web_sessions,
@@ -192,6 +243,7 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::wx_poll,
         core_bridge::wx_confirm,
         core_bridge::wx_clear,
+        core_bridge::wx_snapshot,
         core_bridge::wx_restore,
         core_bridge::wx_set_automatic,
         core_bridge::wx_unlink,
@@ -217,6 +269,5 @@ pub(super) fn handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         core_bridge::save_config,
         core_bridge::reset_locked_config_secrets,
         core_bridge::take_config_recovery_notice,
-        // 匿名遥测命令
     ]
 }

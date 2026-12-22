@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -12,8 +13,8 @@ from unittest.mock import patch
 import numpy as np
 
 from maapetit.agent.action import claim_tasks
-from maapetit.agent.daily.clock import SERVER_TIMEZONE
-from maapetit.agent import redeem_codes
+from maapetit.agent.daily.clock import SERVER_TIMEZONE, get_daily_progress
+from maapetit.agent import account_state, claim_assist, redeem_codes
 
 
 class TestRedeemCatalogAndExpiry(unittest.TestCase):
@@ -120,8 +121,116 @@ class TestRedeemCatalogAndExpiry(unittest.TestCase):
             self.assertEqual(codes, ["CACHED1"])
             self.assertEqual(expired_count, 1)
 
+    def test_redeem_cache_path_respects_data_directory_and_custom_env(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            fake_app_root = base / "readonly_app"
+            custom_data_dir = base / "custom_data"
+            fake_app_root.mkdir(parents=True)
+
+            payload_bytes = json.dumps(
+                {
+                    "author": "MortalCat",
+                    "codes": [
+                        {"code": "REMOTE_DATA_DIR", "reward": "测试奖励", "expires_at": ""},
+                    ],
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+
+            class _FakeResponse:
+                status = 200
+
+                def __enter__(self) -> _FakeResponse:
+                    return self
+
+                def __exit__(self, *_a: object) -> bool:
+                    return False
+
+                def read(self, _n: int = -1) -> bytes:
+                    return payload_bytes
+
+            with (
+                patch.dict(os.environ, {"MAAPETIT_DATA_DIR": str(custom_data_dir)}),
+                patch.object(redeem_codes, "app_root", return_value=fake_app_root),
+                patch.object(redeem_codes.urllib.request, "urlopen", return_value=_FakeResponse()),
+            ):
+                self.assertEqual(
+                    redeem_codes.redeem_cache_path(),
+                    custom_data_dir / "config" / "redeem_codes_cache.json",
+                )
+                self.assertEqual(
+                    redeem_codes.builtin_redeem_codes_path(),
+                    fake_app_root / "resource" / "data" / "redeem_codes.json",
+                )
+                remote = redeem_codes.fetch_remote_redeem_catalog()
+                self.assertIsNotNone(remote)
+                assert remote is not None
+                self.assertEqual([e.code for e in remote.codes], ["REMOTE_DATA_DIR"])
+                self.assertTrue((custom_data_dir / "config" / "redeem_codes_cache.json").is_file())
+                self.assertFalse((fake_app_root / "config" / "redeem_codes_cache.json").exists())
+
+                cached = redeem_codes.load_cached_redeem_catalog()
+                self.assertIsNotNone(cached)
+                assert cached is not None
+                self.assertEqual(cached.source, "cache")
+                self.assertEqual([e.code for e in cached.codes], ["REMOTE_DATA_DIR"])
+
+    def test_redeem_cache_path_uses_application_support_inside_macos_app_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp) / "home"
+            explicit_root = Path(tmp) / "explicit"
+            bundle_root = Path(tmp) / "Applications" / "MaaPetit.app" / "Contents" / "Resources"
+            with (
+                patch.dict(os.environ, {"MAAPETIT_DATA_DIR": ""}, clear=False),
+                patch.object(redeem_codes, "app_root", return_value=bundle_root),
+                patch("maapetit.agent.runtime_paths.Path.home", return_value=fake_home),
+            ):
+                os.environ.pop("MAAPETIT_DATA_DIR", None)
+                self.assertEqual(
+                    redeem_codes.redeem_cache_path(),
+                    fake_home / "Library/Application Support/MXU" / "config" / "redeem_codes_cache.json",
+                )
+                self.assertEqual(
+                    redeem_codes.redeem_cache_path(explicit_root),
+                    explicit_root / "config" / "redeem_codes_cache.json",
+                )
+
 
 class TestRedeemMultiAccountIsolation(unittest.TestCase):
+    def test_migrating_codes_keeps_daily_and_footprints_progress(self) -> None:
+        day = "2026-12-07"
+        uid = "100000001"
+        key = f"CN:{uid}"
+        original = {
+            "current_uid": uid,
+            "accounts": {
+                uid: {
+                    "redeemed_codes": ["OLD"],
+                    "daily_progress": {day: {"mail": {"status": "done"}, "shop": {"status": "failed"}}},
+                    "fishing_footprints_scheduled_claim": {day: {"status": "done"}},
+                },
+                key: {"daily_progress": {day: {"shop": {"status": "done"}}}},
+            },
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = account_state.account_state_path(root)
+            path.parent.mkdir(parents=True)
+            for action in ("activate", "record"):
+                with self.subTest(action=action), patch.object(account_state, "STATE_PATH", path):
+                    path.write_text(json.dumps(original), encoding="utf-8")
+                    if action == "activate":
+                        redeem_codes.set_active_account_key(key, root=root)
+                    else:
+                        redeem_codes.record_redeem_code_outcome("NEW", account_key=key, root=root)
+                    self.assertEqual(
+                        get_daily_progress(day), {"mail": {"status": "done"}, "shop": {"status": "done"}},
+                    )
+                    self.assertTrue(claim_assist.is_scheduled_footprints_claimed_today(day_key=day, root=root))
+                    expected = {"OLD"} if action == "activate" else {"OLD", "NEW"}
+                    self.assertEqual(redeem_codes.load_done_redeem_codes(root=root), expected)
+
     def test_redeemed_records_are_isolated_per_uid_and_merge_bare_digit_legacy_keys(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

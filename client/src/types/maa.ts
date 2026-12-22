@@ -308,4 +308,5 @@ export interface TaskConfig {
   pipeline_override: string;
   /** 对应的前端选中任务 ID（用于后端跟踪 per-task 状态） */
   selected_task_id?: string;
+  task_name?: string;
 }

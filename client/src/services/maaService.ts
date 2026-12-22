@@ -14,6 +14,7 @@ import type {
   InstanceRuntimeInfo,
   ReleaseControllerOutcome,
 } from '@/types/maa';
+import { MXU_LAUNCH_ENTRY, MXU_NOTIFY_ENTRY, MXU_WEBHOOK_ENTRY } from '@/types/specialTasks';
 import { loggers } from '@/utils/logger';
 import { redactSecretsInText } from '@/utils/passwordOptionValues';
 import { isTauri } from '@/utils/paths';
@@ -24,6 +25,8 @@ import { configRevision } from './configService';
 import { flushSaveConfigAsync, useAppStore } from '@/stores/appStore';
 
 const log = loggers.maa;
+// 这些入口的参数可能包含命令行、通知正文或带凭据的 URL，只记录入口。
+const privateQueueEntries = new Set([MXU_LAUNCH_ENTRY, MXU_NOTIFY_ENTRY, MXU_WEBHOOK_ENTRY]);
 
 export interface MacOSPermissions {
   screen_capture: boolean;
@@ -517,15 +520,16 @@ export const maaService = {
       { kind: 'saved', run: runId, revision, selected });
   },
 
-  async beginManual(instanceId: string): Promise<string> {
-    if (isTauri()) return invoke<string>('maa_begin_manual', { instanceId });
+  async beginManual(instanceId: string, desktopStartup?: boolean): Promise<string> {
+    if (isTauri()) return invoke<string>('maa_begin_manual', { instanceId, desktopStartup });
+    if (desktopStartup) throw new Error('Desktop startup requires the desktop host');
     return apiPost<string>(`/maa/instances/${encodeURIComponent(instanceId)}/tasks/begin`, {});
   },
 
   async stopTask(
     instanceId: string,
     runId: string,
-    reason?: 'preparationFailed' | 'preparationCancelled',
+    reason?: 'preparationFailed' | 'preparationCancelled' | 'explorationRestart',
   ): Promise<StopOutcome> {
     if (isTauri()) return invoke<StopOutcome>('maa_stop_task', { instanceId, runId, reason });
     return apiPost<StopOutcome>(`/maa/instances/${encodeURIComponent(instanceId)}/tasks/stop`, { run_id: runId, reason });
@@ -655,7 +659,7 @@ export const maaService = {
         throw new Error('请先停止正在运行的任务组，再启动日常或辅助功能。');
     log.info('启动任务, 实例:', instanceId, ', 任务数:', tasks.length, ', cwd:', cwd || '.');
     tasks.forEach((task, i) => {
-      if (task.entry === 'MXU_LAUNCH' || task.entry === 'MXU_WEBHOOK') {
+      if (privateQueueEntries.has(task.entry)) {
         log.debug(`  任务[${i}]: entry=${task.entry}`);
         return;
       }
@@ -994,12 +998,17 @@ export const maaService = {
     args: string[],
     cwd?: string,
     cancelOnStop = false,
+    taskId?: string,
   ): Promise<number> {
     if (!isTauri()) {
       if (!args.includes('maapetit.agent.start_game')) throw new Error('未知预任务');
       const options = JSON.parse(args[args.length - 1]);
-      return apiPost<number>(`/maa/instances/${encodeURIComponent(instanceId)}/prepare`,
-        { run: runId, kind: 'startGame', timeout: Number(options.StartGameTimeout?.seconds ?? 900) });
+      return apiPost<number>(`/maa/instances/${encodeURIComponent(instanceId)}/prepare`, {
+        run: runId,
+        kind: 'startGame',
+        timeout: Number(options.StartGameTimeout?.seconds ?? 900),
+        ...(taskId ? { taskId } : {}),
+      });
     }
     log.info('执行预任务:', program);
     const exitCode = await invoke<number>('run_pretask', {

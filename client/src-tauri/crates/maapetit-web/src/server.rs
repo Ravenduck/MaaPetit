@@ -71,7 +71,12 @@ impl WebServer {
             }
         };
         let address = listener.local_addr()?;
-        let sessions = Arc::new(session::Sessions::open(app_config.data().join("config/web-devices.json"))?);
+        let sessions_path = app_config.data().join("config/web-devices.json");
+        let sessions = Arc::new(
+            tokio::task::spawn_blocking(move || session::Sessions::open(sessions_path))
+                .await
+                .map_err(io::Error::other)??,
+        );
         let restart = Arc::new(tokio::sync::Notify::new());
         let router = router(WebState {
             restart: restart.clone(),
@@ -97,7 +102,14 @@ impl WebServer {
     /// Start the server on the current runtime.
     pub fn spawn(self) -> ServerHandle {
         let address = self.address;
-        let task = tokio::spawn(async move { axum::serve(self.listener, self.router).await });
+        let task = tokio::spawn(async move {
+            axum::serve(
+                self.listener,
+                self.router
+                    .into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+        });
         ServerHandle {
             allow_proxy: self.allow_proxy,
             restart: self.restart,
@@ -149,7 +161,7 @@ impl ServerHandle {
             display(self.pair());
             tokio::select! {
                 result=&mut self.task=>return result.map_err(io::Error::other)?,
-                ()=self.sessions.redeemed.notified()=>{},
+                ()=self.sessions.wait_redeemed()=>{},
                 ()=tokio::time::sleep(std::time::Duration::from_secs(120))=>{},
             }
         }

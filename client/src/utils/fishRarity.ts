@@ -6,7 +6,7 @@
  * - 未来新版本新增鱼种的运行时起鱼品质回退（来自统计账本记录的 `fish_rarity`）。
  */
 
-import i18n from '@/i18n';
+import i18n, { uiLanguage } from '@/i18n';
 
 export type FishRarity = 'gold' | 'purple' | 'normal';
 
@@ -162,7 +162,7 @@ const NORMAL_FISH_NAMES = new Set<string>([
   '云果的草鱼',
 ]);
 
-const TRAD_TO_SIMP: Record<string, string> = {
+export const FISH_TRAD_TO_SIMP: Readonly<Record<string, string>> = {
   魚: '鱼',
   鮭: '鲑',
   鯧: '鲳',
@@ -248,7 +248,7 @@ const TRAD_TO_SIMP: Record<string, string> = {
   釘: '钉',
 };
 
-const OCR_FISH_ALIASES: Record<string, string> = {
+export const OCR_FISH_ALIASES: Record<string, string> = {
   赤红: '赤魟',
   赤钉: '赤魟',
   赤杠: '赤魟',
@@ -302,7 +302,7 @@ export function normalizeFishLookupName(name: string): string {
   }
   let simplified = '';
   for (const ch of trimmed) {
-    simplified += TRAD_TO_SIMP[ch] ?? ch;
+    simplified += FISH_TRAD_TO_SIMP[ch] ?? ch;
   }
   return OCR_FISH_ALIASES[simplified] ?? simplified;
 }
@@ -343,7 +343,7 @@ export function countFishMapByRarity(
 
 /** Compact count for the active UI language: Chinese keeps the `1.2w` (万) form, others use Intl compact notation. */
 export function formatCompactFishCount(total: number): string {
-  const language = i18n.language || 'zh-CN';
+  const language = uiLanguage();
   if (total >= 10000) {
     if (language.toLowerCase().startsWith('zh')) return `${(total / 10000).toFixed(1)}w`;
     return new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }).format(total);

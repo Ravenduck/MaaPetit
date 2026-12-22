@@ -1,3 +1,4 @@
+import i18n from '@/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -16,9 +17,11 @@ const fixture = vi.hoisted(() => ({
   clear: vi.fn(),
   warning: vi.fn(),
   error: vi.fn(),
+  info: vi.fn(),
   suspend: vi.fn(),
   resume: vi.fn(),
   download: vi.fn(),
+  cancel: vi.fn(),
   check: vi.fn(),
   platformCanInstall: true,
   FallbackUpdateError: class extends Error {
@@ -40,7 +43,7 @@ vi.mock('@/stores/appStore', () => ({
 }));
 vi.mock('@/utils/paths', () => ({
   isTauri: () => fixture.desktop,
-  detectPlatform: () => (fixture.platformCanInstall ? 'windows' : 'linux'),
+  detectPlatform: () => fixture.state.backendOS ?? (fixture.platformCanInstall ? 'windows' : 'linux'),
   isLinuxOS: () => !fixture.platformCanInstall,
   isWindowsOS: () => fixture.platformCanInstall,
   isWaylandSession: () => !fixture.platformCanInstall,
@@ -52,12 +55,7 @@ vi.mock('@/services/explorationService', () => ({
   suspendExplorationForUpdate: fixture.suspend,
   resumeExplorationAfterUpdate: fixture.resume,
 }));
-vi.mock('@/i18n', () => ({
-  default: { t: (key: string) => key },
-  getInterfaceLangKey: () => 'zh-CN',
-}));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
-vi.mock('sonner', () => ({ toast: { warning: fixture.warning, error: fixture.error, info: vi.fn() } }));
+vi.mock('sonner', () => ({ toast: { warning: fixture.warning, error: fixture.error, info: fixture.info } }));
 vi.mock('@/utils/logger', () => ({
   loggers: { app: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } },
 }));
@@ -70,10 +68,11 @@ vi.mock('@/services/updateService', async importOriginal => {
     restartApp: fixture.restart,
     saveUpdateCompleteInfo: fixture.save,
     clearPendingUpdateInfo: fixture.clear,
+    cancelDownload: fixture.cancel,
     downloadUpdate: fixture.download,
     getUpdateSavePath: async () => 'cache/update.zip',
     savePendingUpdateInfo: vi.fn(),
-    isExecutableInstaller: () => fixture.external,
+    isExecutableInstaller: (filePath: string) => fixture.external || actual.isExecutableInstaller(filePath),
     isDebugVersion: () => false,
     isActionableGitHubError: actual.isActionableGitHubError,
     MIRRORCHYAN_ERROR_CODES: actual.MIRRORCHYAN_ERROR_CODES,
@@ -92,10 +91,13 @@ import {
   applyUpdateAndRestart,
   checkForSilentUpdate,
   checkForUpdateNow,
+  retryUpdateDownload,
+  switchUpdateChannel,
+  retryUpdateWithCdk,
   hasActionableUpdateAttention,
   scheduleAutoUpdateChecks,
   setAutoTaskLaunchPending,
-  startUpdateDownload,
+  clearMacInstallFailure, installMacUpdate, startUpdateDownload,
   tryAutoInstallUpdate,
   updateStatusTranslationKey,
 } from '../src/services/silentUpdater';
@@ -143,6 +145,7 @@ beforeEach(() => {
     instances: [],
     projectInterface: { name: 'MaaPetit', version: '0.2.1' },
     mirrorChyanSettings: { autoUpdate: true, channel: 'stable' },
+    setMirrorChyanChannel: (channel: string) => { fixture.state.mirrorChyanSettings = { channel }; },
     proxySettings: {},
     updateInfo: {
       hasUpdate: true,
@@ -158,9 +161,13 @@ beforeEach(() => {
     setUpdateInfo: (value: unknown) => { fixture.state.updateInfo = value; },
     setShowUpdateDialog: vi.fn(),
     setDownloadError: vi.fn(),
-    setDownloadSavePath: vi.fn(),
+    setDownloadSavePath: vi.fn((value: string | null) => {
+      fixture.state = { ...fixture.state, downloadSavePath: value };
+    }),
     setDownloadProgress: vi.fn(),
-    resetDownloadState: vi.fn(),
+    resetDownloadState: vi.fn(() => {
+      fixture.state = { ...fixture.state, downloadStatus: 'idle', downloadSavePath: null };
+    }),
     setSettingsTargetSection: vi.fn(),
     setCurrentPage: vi.fn(),
   };
@@ -203,7 +210,7 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
         githubError: { code: 'rate_limited', message: 'fixture raw rate limit' },
       },
       attention: true,
-      reason: 'mirrorChyan.githubRateLimited',
+      reason: i18n.t('mirrorChyan.githubRateLimited'),
     },
     {
       name: 'invalid GitHub credentials',
@@ -214,7 +221,7 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
         githubError: { code: 'unauthorized', message: 'fixture raw authentication failure' },
       },
       attention: true,
-      reason: 'mirrorChyan.githubTokenInvalid',
+      reason: i18n.t('mirrorChyan.githubTokenInvalid'),
     },
     {
       name: 'an available update without a download URL and unreachable GitHub fallback',
@@ -225,7 +232,7 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
         githubError: { code: 'network', message: 'fixture GitHub network failure' },
       },
       attention: true,
-      reason: 'mirrorChyan.noDownloadUrl',
+      reason: i18n.t('mirrorChyan.noDownloadUrl'),
     },
   ];
 
@@ -257,16 +264,16 @@ describe('FQ-89-01 consistent update attention across surfaces', () => {
     if (attention) {
       expect(indicator).toContain('data-update-state="attention"');
       for (const html of [panel, settings]) {
-        expect(html).toContain('silentUpdate.attention');
+        expect(html).toContain(i18n.t('silentUpdate.attention'));
         expect(html).toContain(reason);
-        expect(html).not.toContain('mirrorChyan.upToDate');
+        expect(html).not.toContain(i18n.t('mirrorChyan.upToDate'));
       }
     } else {
       expect(indicator).toBe('');
       expect(panel).toBe('');
-      expect(settings).toContain('silentUpdate.listening');
-      expect(settings).toContain('mirrorChyan.upToDate');
-      expect(settings).not.toContain('silentUpdate.attention');
+      expect(settings).toContain(i18n.t('silentUpdate.listening'));
+      expect(settings).toContain(i18n.t('mirrorChyan.upToDate', { version: info.versionName }));
+      expect(settings).not.toContain(i18n.t('silentUpdate.attention'));
     }
     expect(panel).not.toContain(info.githubError!.message);
     expect(settings).not.toContain(info.githubError!.message);
@@ -422,6 +429,93 @@ describe('mandatory auto-update and idle install controller', () => {
 
     await expect(applyUpdateAndRestart()).resolves.toBe(true);
 
+    expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({
+      requireVersionCheck: true,
+    }));
+    expect(fixture.info).toHaveBeenCalledWith(i18n.t('mirrorChyan.installerOpened'));
+    expect(fixture.state.resetDownloadState).toHaveBeenCalledOnce();
+    expect(fixture.state.installStatus).toBe('idle');
+    expect(fixture.resume).toHaveBeenCalledOnce();
+    expect(fixture.restart).not.toHaveBeenCalled();
+  });
+
+  it('treats an incremental archive falling back to an exe via store update as an external installer', async () => {
+    fixture.busy = true;
+    fixture.state.downloadSavePath = 'cache/MaaPetit-v0.2.2-from-v0.2.1.patch.zip';
+    fixture.state.updateInfo = {
+      ...fixture.state.updateInfo,
+      updateType: 'incremental',
+    };
+    fixture.install.mockImplementationOnce(async () => {
+      // Simulate real Zustand immutable update from updateService fallback
+      fixture.state.setDownloadSavePath('cache/MaaPetit-v0.2.2-win-x86_64-setup.exe');
+      return true;
+    });
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(true);
+
+    expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({
+      previousVersion: '0.2.1',
+      newVersion: '0.2.2',
+      requireVersionCheck: true,
+    }));
+    expect(fixture.info).toHaveBeenCalledWith(i18n.t('mirrorChyan.installerOpened'));
+    expect(fixture.state.resetDownloadState).toHaveBeenCalledOnce();
+    expect(fixture.state.downloadStatus).toBe('idle');
+    expect(fixture.state.downloadSavePath).toBeNull();
+    expect(fixture.state.installStatus).toBe('idle');
+    expect(fixture.resume).toHaveBeenCalledOnce();
+    expect(fixture.restart).not.toHaveBeenCalled();
+  });
+
+  it('treats an incremental archive falling back to an exe via onInstalledPath as an external installer', async () => {
+    fixture.busy = true;
+    fixture.state.downloadSavePath = 'cache/MaaPetit-v0.2.2-from-v0.2.1.patch.zip';
+    fixture.install.mockImplementationOnce(async (opts: { onInstalledPath?: (p: string) => void }) => {
+      opts.onInstalledPath?.('cache/MaaPetit-v0.2.2-win-x86_64-setup.exe');
+      return true;
+    });
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(true);
+
+    expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({
+      requireVersionCheck: true,
+    }));
+    expect(fixture.info).toHaveBeenCalledWith(i18n.t('mirrorChyan.installerOpened'));
+    expect(fixture.state.resetDownloadState).toHaveBeenCalledOnce();
+    expect(fixture.state.installStatus).toBe('idle');
+    expect(fixture.resume).toHaveBeenCalledOnce();
+    expect(fixture.restart).not.toHaveBeenCalled();
+  });
+
+  it('keeps archive install restarting with requireVersionCheck=false when no exe fallback occurs', async () => {
+    fixture.state.downloadSavePath = 'cache/MaaPetit-v0.2.2-win-x86_64.zip';
+    fixture.install.mockImplementationOnce(async (opts: { onInstalledPath?: (p: string) => void }) => {
+      opts.onInstalledPath?.('cache/MaaPetit-v0.2.2-win-x86_64.zip');
+      return true;
+    });
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(true);
+
+    expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({
+      requireVersionCheck: false,
+    }));
+    expect(fixture.info).not.toHaveBeenCalled();
+    expect(fixture.restart).toHaveBeenCalledWith({ afterUpdate: true });
+  });
+
+  it('treats direct exe install as an external installer without restarting', async () => {
+    fixture.busy = true;
+    fixture.state.downloadSavePath = 'cache/MaaPetit-v0.2.2-win-x86_64-setup.exe';
+
+    await expect(applyUpdateAndRestart()).resolves.toBe(true);
+
+    expect(fixture.save).toHaveBeenCalledWith(expect.objectContaining({
+      requireVersionCheck: true,
+    }));
+    expect(fixture.info).toHaveBeenCalledWith(i18n.t('mirrorChyan.installerOpened'));
+    expect(fixture.state.resetDownloadState).toHaveBeenCalledOnce();
+    expect(fixture.state.installStatus).toBe('idle');
     expect(fixture.resume).toHaveBeenCalledOnce();
     expect(fixture.restart).not.toHaveBeenCalled();
   });
@@ -569,6 +663,70 @@ describe('indicator states and exclusive placement', () => {
 });
 
 describe('persistent installation recovery state', () => {
+  it.each(['idle', 'installing', 'failed'])('does not request a URL for a restored package (%s)', status => {
+    vi.stubEnv('DEV', false);
+    fixture.state.projectInterface.mirrorchyan_rid = 'fixture-project';
+    fixture.state.language = 'zh-CN';
+    fixture.state.interfaceTranslations = { 'zh-CN': {} };
+    fixture.state.updateInfo = { hasUpdate: true, versionName: '0.2.2', releaseNote: '' };
+    fixture.state.installStatus = status;
+    if (status === 'failed') {
+      fixture.state.installError = 'Cannot replace files';
+      fixture.state.installFallbackDir = 'cache/old/0.2.2';
+    }
+
+    const settings = renderToStaticMarkup(createElement(UpdateSection));
+    const panel = renderToStaticMarkup(createElement(UpdatePanel, {
+      anchorRef: { current: null }, onClose: vi.fn(),
+    }));
+    for (const html of [settings, panel]) {
+      expect(html).not.toContain(i18n.t('mirrorChyan.noDownloadUrl'));
+      expect(html).not.toContain(i18n.t('silentUpdate.attention'));
+      if (status === 'failed') {
+        expect(html).toContain(fixture.state.installFallbackDir);
+        expect(html).toContain(i18n.t('silentUpdate.redownload'));
+      }
+    }
+    expect(settings.includes(i18n.t('mirrorChyan.installNow'))).toBe(status === 'idle');
+    expect(settings.includes(i18n.t('mirrorChyan.downloadComplete'))).toBe(status === 'idle');
+  });
+
+  it('refreshes a missing URL once and preserves the fallback until the download starts', async () => {
+    vi.stubEnv('DEV', false);
+    fixture.state.projectInterface.mirrorchyan_rid = 'fixture-project';
+    fixture.state.updateInfo.downloadUrl = undefined;
+    const dir = 'cache/old/0.2.2';
+    fixture.install.mockRejectedValueOnce(new fixture.FallbackUpdateError('Cannot replace files', dir));
+    await applyUpdateAndRestart();
+
+    fixture.check.mockResolvedValueOnce(null);
+    await retryUpdateDownload();
+    expect(fixture.download).not.toHaveBeenCalled();
+    expect(fixture.state.installFallbackDir).toBe(dir);
+    expect(fixture.state.installError).toBe('Cannot replace files');
+
+    fixture.state.instances = [{ isRunning: true }];
+    const url = 'https://example.invalid/new.zip';
+    const query = Promise.withResolvers<UpdateInfo>();
+    fixture.check.mockReturnValueOnce(query.promise);
+    fixture.download.mockResolvedValueOnce({ success: true, actualSavePath: 'cache/new.zip' });
+    const retry = retryUpdateDownload();
+    await retryUpdateDownload();
+    const panel = renderToStaticMarkup(createElement(UpdatePanel, {
+      anchorRef: { current: null }, onClose: vi.fn(),
+    }));
+    expect(panel).toContain('aria-busy="true"');
+    expect(panel).toContain(dir);
+    query.resolve({ hasUpdate: true, versionName: '0.2.3', releaseNote: '', downloadUrl: url });
+    await retry;
+    expect(fixture.check).toHaveBeenCalledTimes(2);
+    expect(fixture.check).toHaveBeenLastCalledWith(expect.objectContaining({ channel: 'stable' }));
+    expect(fixture.download).toHaveBeenCalledOnce();
+    expect(fixture.download).toHaveBeenCalledWith(expect.objectContaining({ url }));
+    expect(fixture.state.installFallbackDir).toBeNull();
+    expect(fixture.state.downloadStatus).toBe('completed');
+  });
+
   it('stores a fallback directory and clears it when another download starts', async () => {
     const fallbackDir = 'C:/MaaPetit/v0.2.2';
     fixture.install.mockRejectedValueOnce(new fixture.FallbackUpdateError(
@@ -582,9 +740,10 @@ describe('persistent installation recovery state', () => {
     expect(fixture.state.installError).toBe(`Fallback files are in ${fallbackDir}`);
     expect(fixture.state.installFallbackDir).toBe(fallbackDir);
 
-    fixture.state.downloadStatus = 'idle';
     fixture.download.mockResolvedValueOnce({ success: true, actualSavePath: 'cache/new.zip' });
-    await startUpdateDownload();
+    await retryUpdateDownload();
+    expect(fixture.check).not.toHaveBeenCalled();
+    expect(fixture.download).toHaveBeenCalledOnce();
     expect(fixture.state.installFallbackDir).toBeNull();
   });
 
@@ -626,9 +785,9 @@ describe('persistent installation recovery state', () => {
     for (const html of [alert, panel]) {
       expect(html).toContain(props.error);
       expect(html).toContain(fallbackDir);
-      expect(html).toContain('silentUpdate.openDirectory');
-      expect(html).toContain('silentUpdate.copyPath');
-      expect(html).toContain('silentUpdate.redownload');
+      expect(html).toContain(i18n.t('silentUpdate.openDirectory'));
+      expect(html).toContain(i18n.t('silentUpdate.copyPath'));
+      expect(html).toContain(i18n.t('silentUpdate.redownload'));
     }
   });
 
@@ -640,14 +799,14 @@ describe('persistent installation recovery state', () => {
       onRedownload: vi.fn(),
     }));
 
-    expect(alert).not.toContain('silentUpdate.openDirectory');
-    expect(alert).toContain('silentUpdate.copyPath');
+    expect(alert).not.toContain(i18n.t('silentUpdate.openDirectory'));
+    expect(alert).toContain(i18n.t('silentUpdate.copyPath'));
   });
 
   it.each([
-    [-7, 'mirrorChyan.errors.negative'],
-    [9999, 'mirrorChyan.errors.unknown'],
-  ])('maps update error code %s to a localized reason', (errorCode, expectedKey) => {
+    [-7, 'mirrorChyan.errors.negative', {}],
+    [9999, 'mirrorChyan.errors.unknown', { code: 9999, message: 'fixture detail' }],
+  ])('maps update error code %s to a localized reason', (errorCode, key, params) => {
     fixture.state.updateInfo = {
       hasUpdate: false,
       versionName: '',
@@ -662,7 +821,7 @@ describe('persistent installation recovery state', () => {
       onClose: vi.fn(),
     }));
 
-    expect(panel).toContain(expectedKey);
+    expect(panel).toContain(i18n.t(key, params));
   });
 
   it('shows one download error and keeps the settings shortcut in a non-attention panel', () => {
@@ -676,7 +835,7 @@ describe('persistent installation recovery state', () => {
     }));
 
     expect(panel.split(downloadError)).toHaveLength(2);
-    expect(panel).toContain('silentUpdate.settings');
+    expect(panel).toContain(i18n.t('silentUpdate.settings'));
   });
 
   it('shows the shared install alert from both recovery surfaces', async () => {
@@ -749,9 +908,105 @@ describe('persistent installation recovery state', () => {
     fixture.state.interfaceTranslations = { 'zh-CN': {} };
 
     const settings = renderToStaticMarkup(createElement(UpdateSection));
-    expect(settings).toContain('mirrorChyan.channelStable');
-    expect(settings).toContain('mirrorChyan.channelBeta');
-    expect(settings).not.toContain('aria-label="silentUpdate.autoUpdate"');
+    expect(settings).toContain(i18n.t('mirrorChyan.channelStable'));
+    expect(settings).toContain(i18n.t('mirrorChyan.channelBeta'));
+    expect(settings).not.toContain(`aria-label="${i18n.t('silentUpdate.autoUpdate')}"`);
+  });
+});
+
+describe('update channel changes', () => {
+  const available = {
+    hasUpdate: true,
+    versionName: '0.3.0-beta.3',
+    downloadUrl: 'https://example.invalid/beta.zip',
+    releaseNote: '',
+  };
+  beforeEach(() => {
+    vi.stubEnv('DEV', false);
+    fixture.state.projectInterface.mirrorchyan_rid = 'fixture-project';
+    fixture.state.downloadStatus = 'idle';
+    fixture.state.updateInfo = null;
+    fixture.check.mockReset();
+  });
+
+  it('checks the new channel immediately and ignores a late result from the previous channel', async () => {
+    fixture.state.mirrorChyanSettings.channel = 'beta';
+    const beta = Promise.withResolvers<UpdateInfo>();
+    const stable = { hasUpdate: false, versionName: '0.2.1', releaseNote: '' };
+    fixture.check.mockImplementation(({ channel }) => channel === 'beta' ? beta.promise : stable);
+
+    const previous = checkForSilentUpdate(true);
+    await switchUpdateChannel('stable');
+    beta.resolve(available);
+    await previous;
+
+    expect(fixture.state.updateInfo).toEqual(stable);
+    expect(fixture.download).not.toHaveBeenCalled();
+  });
+
+  it('does not revive an older check on switching back or dismiss the current loading state', async () => {
+    const first = Promise.withResolvers<UpdateInfo>();
+    const latest = Promise.withResolvers<UpdateInfo>();
+    const failed = vi.fn();
+    fixture.check.mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(null)
+      .mockReturnValueOnce(latest.promise);
+
+    const initial = checkForUpdateNow(failed);
+    await switchUpdateChannel('beta');
+    const current = switchUpdateChannel('stable');
+    first.reject(new Error('stale failure'));
+    await initial;
+    expect(failed).not.toHaveBeenCalled();
+    expect(fixture.state.updateCheckLoading).toBe(true);
+    latest.resolve({ hasUpdate: false, versionName: '0.2.1', releaseNote: '' });
+    await current;
+    expect(fixture.state.updateCheckLoading).toBe(false);
+    expect(fixture.state.updateInfo.versionName).toBe('0.2.1');
+  });
+
+  it('coalesces switches during cancellation and checks only the last channel', async () => {
+    fixture.state.downloadStatus = 'downloading';
+    const cancelled = Promise.withResolvers<boolean>();
+    fixture.cancel.mockReturnValueOnce(cancelled.promise);
+    fixture.check.mockResolvedValueOnce({ hasUpdate: false, versionName: '0.2.1', releaseNote: '' });
+    const first = switchUpdateChannel('beta');
+    const last = switchUpdateChannel('stable');
+    expect(fixture.check).not.toHaveBeenCalled();
+    cancelled.resolve(true);
+    await Promise.all([first, last]);
+    expect(fixture.check).toHaveBeenCalledOnce();
+    expect(fixture.check).toHaveBeenCalledWith(expect.objectContaining({ channel: 'stable' }));
+    expect(fixture.state.downloadStatus).toBe('idle');
+  });
+
+  it('keeps a pending CDK lookup from starting an old download after a channel change', async () => {
+    fixture.state.downloadStatus = 'failed';
+    const cdk = Promise.withResolvers<UpdateInfo>();
+    fixture.check.mockReturnValueOnce(cdk.promise).mockResolvedValueOnce(null);
+    const retry = retryUpdateWithCdk();
+    await switchUpdateChannel('beta');
+    cdk.resolve(available);
+    await retry;
+    expect(fixture.state.updateInfo).toBeNull();
+    expect(fixture.download).not.toHaveBeenCalled();
+  });
+
+  it('still reports a current manual failure', async () => {
+    const failed = vi.fn();
+    fixture.check.mockResolvedValueOnce(null);
+    await checkForUpdateNow(failed);
+    expect(failed).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the existing package and channel during installation', async () => {
+    fixture.state.updateInfo = available;
+    fixture.state.installStatus = 'installing';
+    fixture.state.mirrorChyanSettings.channel = 'beta';
+    await switchUpdateChannel('stable');
+    expect(fixture.state.mirrorChyanSettings.channel).toBe('beta');
+    expect(fixture.state.updateInfo).toBe(available);
+    expect(fixture.clear).not.toHaveBeenCalled();
   });
 });
 
@@ -789,7 +1044,7 @@ describe('background scheduler', () => {
     vi.setSystemTime(start + minutes * 60_000 + 60_000);
     target.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(2);
 
     stop();
     vi.setSystemTime(start + minutes * 120_000);
@@ -797,16 +1052,16 @@ describe('background scheduler', () => {
     target.dispatchEvent(new Event('online'));
     visibility.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(check).toHaveBeenCalledTimes(3);
+    expect(check).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps periodic checks active while the app is in the tray', async () => {
+  it('checks at startup and every six hours in the tray despite reconnects', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const target = Object.assign(new EventTarget(), { setInterval, clearInterval }) as unknown as Window;
     const visibility = Object.assign(new EventTarget(), { visibilityState: 'hidden' }) as unknown as Document;
     const check = vi.fn(async () => {});
-    const stop = scheduleAutoUpdateChecks(check, 30, target, visibility);
+    const stop = scheduleAutoUpdateChecks(check, undefined, target, visibility);
 
     await vi.advanceTimersByTimeAsync(0);
     expect(check).toHaveBeenCalledTimes(1);
@@ -814,11 +1069,17 @@ describe('background scheduler', () => {
     expect(check).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(30 * 60_000);
+    target.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(330 * 60_000 - 1);
+    expect(check).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
     expect(check).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(6 * 60 * 60_000);
+    expect(check).toHaveBeenCalledTimes(3);
     stop();
   });
 
-  it('uses a reconnect cooldown and removes every listener on cleanup', async () => {
+  it('checks on an overdue reconnect and reschedules the next periodic check', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(1_000_000);
     const target = Object.assign(new EventTarget(), { setInterval, clearInterval }) as unknown as Window;
@@ -832,16 +1093,48 @@ describe('background scheduler', () => {
     target.dispatchEvent(new Event('online'));
     expect(check).toHaveBeenCalledTimes(1);
 
-    await vi.advanceTimersByTimeAsync(60_000);
+    vi.setSystemTime(1_000_000 + 16 * 60_000);
     target.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(0);
     expect(check).toHaveBeenCalledTimes(2);
 
-    await vi.advanceTimersByTimeAsync(14 * 60_000);
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
     expect(check).toHaveBeenCalledTimes(3);
     stop();
     target.dispatchEvent(new Event('focus'));
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(check).toHaveBeenCalledTimes(3);
   });
+});
+
+it('keeps Mac failure actions consistent and prevents concurrent checks and installs', async () => {
+  Object.assign(fixture.state, {
+    backendOS: 'macos', downloadStatus: 'idle', installStatus: 'failed', installError: 'Mac failure',
+    projectInterface: { github: 'https://github.com/example/fixture', version: '0.2.6' },
+    updateInfo: { hasUpdate: true, versionName: 'v0.2.7' },
+    language: 'zh-CN', interfaceTranslations: { 'zh-CN': {} },
+  });
+  fixture.platformCanInstall = false;
+  const settings = renderToStaticMarkup(createElement(UpdateSection));
+  const panel = renderToStaticMarkup(createElement(UpdatePanel, { anchorRef: { current: null }, onClose: vi.fn() }));
+  for (const html of [settings, panel]) {
+    expect(html).toContain('Mac failure');
+    expect(html).not.toContain(i18n.t('silentUpdate.redownload'));
+  }
+  expect(settings).toContain(i18n.t('mirrorChyan.macInstall'));
+  clearMacInstallFailure();
+  expect(fixture.state.installError).toBeNull();
+  expect(fixture.state.installStatus).toBe('idle');
+  fixture.state.updateCheckLoading = true;
+  await installMacUpdate();
+  fixture.state.updateCheckLoading = false;
+  fixture.state.installStatus = 'installing';
+  await installMacUpdate();
+  fixture.state.downloadProgress = { progress: 46 };
+  const downloading = renderToStaticMarkup(createElement(UpdateSection));
+  expect(downloading).toContain('46%');
+  expect(downloading).toContain(i18n.t('common.cancel'));
+  fixture.state.downloadProgress = { progress: 100 };
+  expect(renderToStaticMarkup(createElement(UpdateSection))).not.toContain(i18n.t('common.cancel'));
+  expect(fixture.invoke).not.toHaveBeenCalled();
 });

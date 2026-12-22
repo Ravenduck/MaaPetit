@@ -73,6 +73,10 @@ struct Cli {
     #[arg(long)]
     no_web: bool,
 
+    /// Read one exact saved Webhook spec as JSON from stdin, update local consent and exit.
+    #[arg(long, value_parser = ["allow", "revoke"])]
+    private_webhook: Option<String>,
+
     /// Log level (`error|warn|info|debug|trace`)
     #[arg(long, value_enum, value_name = "LEVEL", default_value_t = LogLevel::Info)]
     log_level: LogLevel,
@@ -230,9 +234,11 @@ async fn serve_until_shutdown(
     }
     .await;
     maapetit_app::shutdown(&maa_state).await;
-    tokio::task::spawn_blocking(move || runtime::cleanup_core_before_exit(Some(&maa_state)))
-        .await
-        .map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        runtime::cleanup_core_before_exit(Some(&maa_state));
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     result
 }
 
@@ -251,6 +257,13 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
     let app_config = Arc::new(
         AppConfigState::acquire(&dirs.base_dir, &dirs.data_dir).map_err(|e| e.to_string())?,
     );
+    if let Some(action) = &cli.private_webhook {
+        let spec = serde_json::from_reader(std::io::stdin().lock())
+            .map_err(|_| "Expected Webhook JSON with id, url, headers and body on stdin")?;
+        let enabled = app_config.private_webhook_access(&spec, Some(action == "allow"))?;
+        eprintln!("Private Webhook access: {enabled}");
+        return Ok(());
+    }
     match maapetit_config::migrate_legacy_at_startup(&app_config, &dirs.data_dir) {
         Ok(report) if !report.migrated.is_empty() => {
             log::info!("Credential migration: migrated {:?}", report.migrated);
@@ -310,6 +323,7 @@ fn run(cli: &Cli, dirs: &RuntimeDirs) -> Result<(), String> {
 
 /// 进程入口：Windows 下优先拦截鼠标守护子进程命令，随后解析 CLI 并启动无头守护进程。
 fn main() -> ExitCode {
+    maapetit_web::publication::run_agent_store();
     #[cfg(target_os = "windows")]
     if let Some(code) = maapetit_platform::run_mouse_guard_cli() {
         std::process::exit(code);
@@ -347,6 +361,24 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn headless_host_ignores_portable_marker_and_imported_desktop_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("desktop-notification.enabled"), "enabled").unwrap();
+        let config = AppConfigState::open(dir.path(), dir.path());
+        config.commit(0, json!({
+            "version":"1.0","instances":[],
+            "settings":{"externalNotification":{
+                "delivery":{"enable":true,"systemNotification":true},
+                "configs":[{"id":"desktop","type":"systemNotification","enabled":true}]
+            }}
+        })).unwrap();
+        assert!(!maapetit_app::subscription_notification_available(&config));
+        assert!(maapetit_app::begin_subscription_notification(
+            &config, maapetit_app::SubscriptionKind::Shopping
+        ).is_none());
+    }
 
     fn parse_cli(args: &[&str]) -> Cli {
         Cli::try_parse_from(args).expect("CLI arguments should parse cleanly")

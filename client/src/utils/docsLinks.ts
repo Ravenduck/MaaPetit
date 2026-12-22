@@ -16,6 +16,7 @@ export type DocsPagePath =
   | 'manual/features/cooking/'
   | 'manual/features/tree-chopping/'
   | 'manual/features/resident-assist/'
+  | 'manual/features/minigames/'
   | 'manual/features/workbenches/'
   | 'manual/settings/'
   | 'manual/ai-assistant/'
@@ -70,6 +71,7 @@ export function getTaskDocsPath(taskName?: string | null): DocsPagePath {
     name === 'npc_chat' ||
     name === 'star_visit' ||
     name === 'redeem_codes' ||
+    name === 'open_meteors' ||
     name === 'auto_navigate'
   ) {
     return 'manual/features/daily/';
@@ -87,6 +89,8 @@ export function getPageDocsPath(page?: PageView | null): DocsPagePath {
       return 'manual/features/workbenches/';
     case 'assist':
       return 'manual/features/resident-assist/';
+    case 'minigames':
+      return 'manual/features/minigames/';
     case 'settings':
       return 'manual/settings/';
     default:

@@ -1,6 +1,8 @@
 import {
   FLOWER_FAMILIES,
-  getFamilyRecipes,
+  CUSTOM_GARDEN_MAX_SIZE,
+  MAX_PLACEMENT_SIDE,
+  getFamilyRecipes, flowerRoutes, trialRecipe,
   getFlowerIconName,
   getMultiRecipeTopology,
   type BoundaryMode,
@@ -17,12 +19,30 @@ import { getFlowerDetails } from './handbookFlowers';
 
 export const FLOWER_PLAN_KEY = 'maapetit-flower-plan-v1';
 export const CUSTOM_GARDEN_MIN_SIZE = 3;
-export const CUSTOM_GARDEN_MAX_SIZE = 16;
-export const MAX_MAX_FLOWER_COUNT = 300;
-export const MAX_PLACEMENT_SIDE = 15;
+export { CUSTOM_GARDEN_MAX_SIZE, MAX_PLACEMENT_SIDE };
+export const MAX_MAX_FLOWER_COUNT = 999;
 
 export function exceedsPlacementLimit(rows: number, cols: number) {
   return rows > MAX_PLACEMENT_SIDE || cols > MAX_PLACEMENT_SIDE;
+}
+
+/** 转入手动微调时原样复制花位。尽量保留外围草地，不把可摆放的阵型扩成超限画布。 */
+export function customFlowerPlan(rows: number, cols: number, cells: readonly (FlowerPlantCell | null)[]) {
+  if (cells.length !== rows * cols || Math.max(rows, cols) > CUSTOM_GARDEN_MAX_SIZE) return null;
+  const limit = exceedsPlacementLimit(rows, cols) ? CUSTOM_GARDEN_MAX_SIZE : MAX_PLACEMENT_SIDE;
+  const customRows = Math.min(limit, Math.max(5, rows + 2));
+  const customCols = Math.min(limit, Math.max(5, cols + 2));
+  const top = Math.floor((customRows - rows) / 2);
+  const left = Math.floor((customCols - cols) / 2);
+  const manualCells = new Array<FlowerPlantCell | null>(customRows * customCols).fill(null);
+  cells.forEach((cell, i) => {
+    manualCells[(Math.floor(i / cols) + top) * customCols + i % cols + left] = cell;
+  });
+  return {
+    customRows, customCols, manualCells,
+    customObstacles: new Array<boolean>(manualCells.length).fill(false),
+    boundaryMode: 'open_grass', customTool: 'plant', spaceMode: 'custom',
+  } satisfies Partial<FlowerPlan>;
 }
 
 export function placementCells(cells: readonly (FlowerPlantCell | null)[], obstacles: readonly boolean[]) {
@@ -35,6 +55,7 @@ export type TargetPriority = 'balanced' | 'quality' | 'custom';
 interface FlowerSelection {
   // 每个花系的产物花色唯一，保存它可以避免配方表调整顺序后 ID 失效。
   activeTargets: FlowerColorId[];
+  trialRoute?: string;
   priorityMode: TargetPriority;
   customOrder: FlowerColorId[];
 }
@@ -62,11 +83,11 @@ export interface FlowerPlan extends FlowerSelection {
 
 /** 只保存配方、优先级和地形。库存从看板读取，试算和手动摆花仅在本次使用。 */
 export function flowerPlanSettings({
-  simFamily, activeTargets, priorityMode, customOrder, otherFamilies, objective,
+  simFamily, activeTargets, trialRoute, priorityMode, customOrder, otherFamilies, objective,
   spaceMode, customRows, customCols, customObstacles, boundaryMode,
 }: FlowerPlan) {
   return {
-    simFamily, activeTargets, priorityMode, customOrder, otherFamilies, objective,
+    simFamily, activeTargets, trialRoute, priorityMode, customOrder, otherFamilies, objective,
     spaceMode, customRows, customCols, customObstacles, boundaryMode,
   };
 }
@@ -121,11 +142,12 @@ export function defaultFlowerPlan(): FlowerPlan {
 export function switchFlowerFamily(plan: FlowerPlan, family: FlowerFamilyId): FlowerPlan {
   if (family === plan.simFamily) return plan;
   const { [family]: saved, ...others } = plan.otherFamilies;
-  const { activeTargets, priorityMode, customOrder } = plan;
+  const { activeTargets, trialRoute, priorityMode, customOrder } = plan;
   return {
     ...plan,
+    trialRoute: undefined,
     ...familySettings(family, saved),
-    otherFamilies: { ...others, [plan.simFamily]: { activeTargets, priorityMode, customOrder } },
+    otherFamilies: { ...others, [plan.simFamily]: { activeTargets, priorityMode, customOrder, trialRoute } },
     quantityMode: 'fixed_pair',
     colorCounts: {},
     manualCells: null,
@@ -173,11 +195,15 @@ function readSelection(family: FlowerFamilyId, value?: FlowerSelection): FlowerS
   if (!value || !Array.isArray(value.activeTargets) || !Array.isArray(value.customOrder) ||
       !['balanced', 'quality', 'custom'].includes(value.priorityMode)) return null;
   const recipes = getFamilyRecipes(family);
-  const selected = selectedFlowerRecipes(recipes, value.activeTargets);
+  const trial = trialRecipe(value.trialRoute);
+  const routeRecipes = trial?.family === family ? flowerRoutes(family, trial.id) : recipes;
+  const selected = selectedFlowerRecipes(routeRecipes, value.activeTargets);
   if (selected.length !== value.activeTargets.length || (recipes.length && !selected.length) ||
       getMultiRecipeTopology(selected).kind === 'disconnected') return null;
   return {
     activeTargets: value.activeTargets,
+    trialRoute: family === trial?.family && value.activeTargets.length === 1 &&
+      value.activeTargets[0] === trial.result ? trial.id : undefined,
     priorityMode: value.priorityMode,
     customOrder: value.customOrder.filter(color => recipes.some(r => r.result === color)),
   };
@@ -214,7 +240,7 @@ export function loadFlowerPlan() {
 
     return {
       plan: {
-        ...fallback.plan, ...flowerPlanSettings(plan),
+        ...fallback.plan, ...flowerPlanSettings(plan), trialRoute: undefined,
         ...familySettings(plan.simFamily, current), otherFamilies,
       },
       showSimulator: showSimulator === true,

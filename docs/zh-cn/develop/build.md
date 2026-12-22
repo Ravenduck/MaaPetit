@@ -69,6 +69,8 @@ Arch：
 sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 librsvg openssl libsoup3 base-devel
 ```
 
+制作 Linux 便携包需要 GNU `binutils` 提供的 `strip`。`scripts/package_linux.py package` 会在生成完整性清单前，用 `strip --strip-debug` 移除打包目录中 `MaaPetit` 和 `maapetitd` 的调试信息。Cargo 原始产物保留调试信息，可用于排查问题。
+
 运行期依赖与工具：
 
 - **Linux 控制器系统库**：PipeWire（`libpipewire-0.3`）、`libei`（Gamescope 输入）与 `dbus`（`xdg-desktop-portal` ScreenCast）；若使用 `Portal + UInput` 模式，当前用户还需具备 `/dev/uinput` 读写权限。
@@ -238,4 +240,4 @@ uv run python scripts/optimize_onnx_models.py --check
 
 安装器使用每用户权限，默认目录为 `%LOCALAPPDATA%\Programs\MaaPetit`；拒绝磁盘根目录、Temp、Program Files 与 Windows 目录。覆盖升级保留 `config/`、`cache/`、`logs/`、`debug/`、`debug_exports/`，卸载默认也保留这些目录与系统凭据（静默 `/S` 不删除用户数据与系统凭据、绝不触发 UAC，仍会清理指向当前安装目录的旧版注册表启动项，在非管理员权限下则跳过自启动计划任务清理）。所有交互式卸载（无论是否选择删除数据）都会清理指向当前安装目录的自启动计划任务（必要时触发 UAC）与旧版注册表启动项；仅当选择删除数据时才会移除上述运行期目录，且仅当卸载的是已注册主安装实例时才会一并清理对应项目的系统凭据与配置加密主密钥。安装前须关闭 MaaPetit；安装向导支持简体中文与英文。
 
-自动更新默认每 30 分钟静默检查并下载，可在设置中关闭或选择 15/30/60/360 分钟。顶栏进度环只展示下载状态，就绪后变为下载箭头；点击箭头且无任务运行时才应用并重启。软件内更新始终优先 ZIP/增量补丁，不能把 setup.exe 当成补丁。升级后交互启动显示本次更新日志；首次安装与无人值守自启动不会弹出。
+启动时检查更新，之后每 6 小时检查一次。恢复网络、切回窗口时仅在到期后补查，也可随时手动检查。更新下载完成后，客户端会在空闲时自动安装并重启。软件内更新始终优先 ZIP/增量补丁，不能把 setup.exe 当成补丁。升级后交互启动显示本次更新日志；首次安装与无人值守自启动不会弹出。

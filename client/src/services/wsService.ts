@@ -1,4 +1,3 @@
-import type { ConfigEvent } from './configService';
 /**
  * WebSocket 服务
  *
@@ -7,6 +6,7 @@ import type { ConfigEvent } from './configService';
  * 通过订阅 API 将事件分发给各消费者。
  */
 
+import type { ConfigEvent } from '@/types/configEvent';
 import { createLogger } from '@/utils/logger';
 
 const log = createLogger('wsService');
@@ -21,13 +21,33 @@ export interface WsMaaCallbackPayload {
   details: string;
 }
 
+export interface HarvestSessionCommitPayload {
+  v: 1;
+  event_id: string;
+  kind: 'harvest.session_committed';
+  occurred_at: string;
+  instance_id: string;
+  run_id: string;
+  gap: boolean;
+  data: {
+    account_ref: string;
+    day_key: string;
+    session_id: string;
+    revision: number;
+    scene: 'fish' | 'shore' | 'insect';
+    reason: 'catch' | 'progress' | 'upgrade' | 'finish' | 'rollover' | 'correction';
+    status: 'running' | 'completed' | 'interrupted' | 'stopped';
+    stats: Record<string, number> & { catches: number };
+  };
+}
+
 export interface WsAgentOutputPayload {
   instance_id: string;
   stream: string;
   line: string;
 }
 
-export type JournalEvent = 'fishing-stats-changed' | 'harvest-stats-changed' | 'redeem-codes-changed' | 'integrity-changed';
+export type JournalEvent = 'fishing-stats-changed' | 'harvest-stats-changed' | 'redeem-codes-changed' | 'cuisine-record-changed' | 'integrity-changed';
 const journals = new Set<(event: JournalEvent) => void>();
 
 export function onJournalChanged(name: JournalEvent, refresh: () => void) {
@@ -41,6 +61,7 @@ export type WsMessage =
   | { type: 'maa-callback'; payload: WsMaaCallbackPayload }
   | { type: 'maa-agent-output'; payload: WsAgentOutputPayload }
   | { type: 'maa-agent-event'; payload: unknown }
+  | { type: 'harvest-session-committed'; payload: HarvestSessionCommitPayload }
   | { type: 'config-changed'; payload: ConfigEvent }
   | { type: 'state-changed'; payload: { instance_id: string; kind: string } };
 
@@ -51,6 +72,7 @@ export type WsMessage =
 type MaaCallbackHandler = (message: string, details: string, instanceId?: string) => void;
 type AgentOutputHandler = (instanceId: string, stream: string, line: string) => void;
 type AgentEventHandler = (payload: unknown) => void;
+type HarvestSessionCommitHandler = (payload: HarvestSessionCommitPayload) => void;
 type ConfigChangedHandler = (event: ConfigEvent) => void;
 type StateChangedHandler = (instanceId: string, kind: string) => void;
 type ConnectionStatusHandler = (connected: boolean) => void;
@@ -63,10 +85,12 @@ let ws: WebSocket | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectDelay = 1000;
 let stopped = false;
+let active = false;
 
 const maaCallbackHandlers = new Set<MaaCallbackHandler>();
 const agentOutputHandlers = new Set<AgentOutputHandler>();
 const agentEventHandlers = new Set<AgentEventHandler>();
+const harvestCommitHandlers = new Set<HarvestSessionCommitHandler>();
 const configChangedHandlers = new Set<ConfigChangedHandler>();
 const stateChangedHandlers = new Set<StateChangedHandler>();
 const connectionStatusHandlers = new Set<ConnectionStatusHandler>();
@@ -208,12 +232,16 @@ function onMessage(event: MessageEvent) {
     case 'maa-agent-event':
       safeInvoke(agentEventHandlers, 'maa-agent-event', msg.payload);
       break;
+    case 'harvest-session-committed':
+      safeInvoke(harvestCommitHandlers, 'harvest-session-committed', msg.payload);
+      break;
     case 'config-changed':
       safeInvoke(configChangedHandlers, 'config-changed', msg.payload);
       break;
     case 'fishing-stats-changed':
     case 'harvest-stats-changed':
     case 'redeem-codes-changed':
+    case 'cuisine-record-changed':
     case 'integrity-changed':
       safeInvoke(journals, msg.type, msg.type);
       break;
@@ -246,6 +274,7 @@ export function connect(): void {
   }
 
   stopped = false;
+  active = true;
   const url = getWsUrl();
   log.info('连接 WebSocket:', url);
 
@@ -259,6 +288,7 @@ export function connect(): void {
 /** 主动断开并停止自动重连 */
 export function disconnect(): void {
   stopped = true;
+  active = false;
   currentlyConnected = false;
   hasEverConnected = false;
   hasUnexpectedDisconnect = false;
@@ -278,6 +308,19 @@ export function disconnect(): void {
 /** 返回当前连接状态 */
 export function isConnected(): boolean {
   return ws?.readyState === WebSocket.OPEN;
+}
+
+/**
+ * 页面切回前台或网络恢复时立即检查连接：
+ * 若已启用连接且当前断开（含处于指数退避等待中），取消退避并立即尝试重连。
+ */
+export function ensureConnected(): void {
+  if (!active || stopped) return;
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
+  reconnectDelay = 1000;
+  connect();
 }
 
 // ============================================================================
@@ -300,6 +343,12 @@ export function onAgentOutput(handler: AgentOutputHandler): () => void {
 export function onAgentEvent(handler: AgentEventHandler): () => void {
   agentEventHandlers.add(handler);
   return () => agentEventHandlers.delete(handler);
+}
+
+/** Versioned snapshots committed by the resident harvest and fishing ledgers. */
+export function onHarvestSessionCommitted(handler: HarvestSessionCommitHandler): () => void {
+  harvestCommitHandlers.add(handler);
+  return () => harvestCommitHandlers.delete(handler);
 }
 
 /** 订阅 config-changed 事件，返回取消订阅函数 */

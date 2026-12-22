@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -109,6 +110,9 @@ class _FakeAutoCookRuntime:
         self.clicks: list[tuple[int, int]] = []
         self.keys: list[int] = []
         self.logs: list[str] = []
+
+    def ocr(self, *, roi, frame):
+        return []
 
     def capture(self) -> np.ndarray:
         frame = self._frames[min(self._idx, len(self._frames) - 1)]
@@ -713,6 +717,84 @@ class TestCookingVision(unittest.TestCase):
             save.assert_called_once()
         self.assertTrue(any("截图保存失败" in msg for msg in rt.logs))
 
+    def test_backpack_full_toast_stops_before_skip_or_reclick(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        menu = self._make_main_screen([normal, normal])
+        skip = self._make_skip_screen()
+        for words in (("背包已满，请先清理背包",), ("背 包 已", "滿，請先清理背包"), ("Inventory is full",)):
+            with self.subTest(words=words):
+                rt = _FakeAutoCookRuntime([menu, menu, menu, skip, menu])
+                rt.ocr = Mock(return_value=[SimpleNamespace(text=word) for word in words])
+                result = run_auto_cook_loop(rt, self.vision, max_rounds=1, auto_max_batch=False)
+                self.assertTrue(result.succeeded)
+                self.assertEqual((result.rounds, result.stop_reason), (0, "backpack_full"))
+                self.assertEqual(len(rt.clicks), 1)
+                self.assertEqual(rt.keys, [])
+                self.assertTrue(any("清理背包" in msg for msg in rt.logs))
+
+    def test_unlimited_cooking_continues_after_consecutive_missing_rewards(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        menu = self._make_main_screen([normal, normal])
+        end = self._make_main_screen([], enabled=False, button_variant="insufficient")
+        batch = [menu] * 3 + [self._make_skip_screen()]
+        rt = _FakeAutoCookRuntime(batch * 3 + [self._make_reward_screen(), end, end])
+        result = run_auto_cook_loop(rt, self.vision, max_rounds=0, auto_max_batch=False)
+        self.assertEqual((result.rounds, result.stop_reason), (3, "ingredients_exhausted"))
+        self.assertEqual(sum(x > 1050 for x, _ in rt.clicks), 3)
+
+    def test_limited_cooking_counts_menu_returns_without_reward_banner(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        menu = self._make_main_screen([normal, normal])
+        batch = [menu] * 3 + [self._make_skip_screen()]
+        for limit in (1, 5):
+            with self.subTest(limit=limit):
+                rt = _FakeAutoCookRuntime(batch * limit + [menu])
+                result = run_auto_cook_loop(rt, self.vision, max_rounds=limit, auto_max_batch=False)
+                self.assertEqual((result.rounds, result.stop_reason), (limit, "max_rounds_reached"))
+                self.assertEqual(len(rt.clicks), limit)
+
+    def test_missing_reward_keeps_quality_and_backpack_guards(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        purple = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+        menu = self._make_main_screen([normal, normal])
+        blocked = self._make_main_screen([purple, purple])
+        toast = self._make_skip_screen()
+        first_miss = [menu] * 3 + [self._make_skip_screen(), menu]
+        for tail, reason, starts in (([blocked], "purple_slot", 1), ([menu, menu, toast, blocked], "backpack_full", 2)):
+            with self.subTest(reason=reason):
+                rt = _FakeAutoCookRuntime(first_miss + tail)
+                rt.ocr = Mock(side_effect=lambda *, roi, frame: (
+                    [SimpleNamespace(text="背包已满，请先清理背包")] if frame is toast else []
+                ))
+                result = run_auto_cook_loop(rt, self.vision, max_rounds=0, auto_max_batch=False)
+                self.assertEqual((result.rounds, result.stop_reason), (1, reason))
+                self.assertEqual(sum(x > 1050 for x, _ in rt.clicks), starts)
+                self.assertEqual(rt.keys, [27])
+
+    def test_backpack_toast_after_hq_confirmation_and_late_menu_return(self) -> None:
+        purple = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
+        menu = self._make_main_screen([purple, purple], button_variant="hq")
+        modal = np.zeros_like(menu)
+        _draw_hq_modal(modal, self.hq_title_bgr, self.hq_cancel_bgr)
+        skip = self._make_skip_screen()
+        for toast in (skip, menu):
+            with self.subTest(on_return=toast is menu):
+                rt = _FakeAutoCookRuntime([menu, menu, menu, modal, skip, menu])
+                rt.ocr = Mock(side_effect=lambda *, roi, frame: (
+                    [SimpleNamespace(text="背包已满，请先清理背包")] if frame is toast else []
+                ))
+                result = run_auto_cook_loop(rt, self.vision, max_rounds=1, max_quality="purple")
+                self.assertEqual(result.hq_confirms, 1)
+                self.assertEqual((result.rounds, result.stop_reason), (0, "backpack_full"))
+
+    def test_unrelated_notification_does_not_block_a_real_reward(self) -> None:
+        normal = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
+        menu = self._make_main_screen([normal, normal])
+        rt = _FakeAutoCookRuntime([menu] * 3 + [self._make_skip_screen(), self._make_reward_screen(), menu])
+        rt.ocr = Mock(return_value=[SimpleNamespace(text="力气已满"), SimpleNamespace(text="背包")])
+        result = run_auto_cook_loop(rt, self.vision, max_rounds=1)
+        self.assertEqual((result.rounds, result.stop_reason), (1, "max_rounds_reached"))
+
     def test_auto_cook_loop_cooks_normal_then_halts_on_purple_slot(self) -> None:
         normal_bgr = tuple(int(c) for c in SLOT_SWATCH_NORMAL_BGR)
         purple_bgr = tuple(int(c) for c in SLOT_SWATCH_PURPLE_BGR)
@@ -943,7 +1025,7 @@ class TestCookingVision(unittest.TestCase):
         quality_cases = [c["name"] for c in cooking_cfg["option"]["AutoCook_MaxQuality"]["cases"]]
         self.assertEqual(quality_cases, ["white", "blue", "purple", "gold"])
         self.assertIn("MaaPetit_AutoCook", common)
-        self.assertEqual(common["MaaPetit_AutoCook"]["custom_action"], "maapetit.auto_cook")
+        self.assertEqual(common["MaaPetit_AutoCook"]["custom_action"], "maapetit.next.auto_cook")
         self.assertEqual(common["MaaPetit_AutoCook"]["custom_action_param"]["max_quality"], "blue")
         self.assertTrue(common["MaaPetit_AutoCook"]["custom_action_param"]["auto_max_batch"])
         self.assertIn("option.AutoCook_MaxBatch.label", zh_i18n)
@@ -952,6 +1034,29 @@ class TestCookingVision(unittest.TestCase):
         self.assertNotIn("安全", zh_i18n["task.auto_cook.label"])
         self.assertEqual(en_i18n["task.auto_cook.label"], "Auto-Cooking")
         self.assertNotIn("Safe", en_i18n["task.auto_cook.label"])
+
+    def test_custom_cooking_rounds_only_override_the_custom_case(self) -> None:
+        options = json.loads((ROOT / "tasks/Cooking.json").read_text(encoding="utf-8"))["option"]
+        rounds = options["AutoCook_MaxRounds"]
+        self.assertEqual(rounds["default_case"], "unlimited")
+        cases = {case["name"]: case for case in rounds["cases"]}
+        for name, count in (("unlimited", 0), ("5", 5), ("10", 10), ("20", 20), ("50", 50)):
+            self.assertNotIn("AutoCook_CustomRounds", cases[name].get("option", []))
+            node = cases[name]["pipeline_override"]["MaaPetit_AutoCook"]
+            self.assertEqual(node["custom_action_param"]["max_rounds"], count)
+        self.assertEqual(cases["custom"]["option"], ["AutoCook_CustomRounds"])
+        custom = options["AutoCook_CustomRounds"]
+        field, = custom["inputs"]
+        self.assertEqual(custom.get("min_filled"), 1)
+        self.assertEqual(custom["min_filled_msg"], field["pattern_msg"])
+        self.assertEqual(field["label"], custom["label"])
+        self.assertEqual(field["pipeline_type"], "int")
+        params = custom["pipeline_override"]["MaaPetit_AutoCook"]["custom_action_param"]
+        self.assertEqual(params, {"max_rounds": "{" + field["name"] + "}"})
+        for value in (field["default"], "1", "7", "123", "999"):
+            self.assertIsNotNone(re.fullmatch(field["verify"], value))
+        for value in ("", "0", "-1", "1.5", "1000", "abc"):
+            self.assertIsNone(re.fullmatch(field["verify"], value))
 
     def test_auto_cook_action_parses_custom_action_param_from_argv(self) -> None:
         from types import SimpleNamespace
@@ -1870,6 +1975,9 @@ class TestCookingVision(unittest.TestCase):
                 self.keys: list[int] = []
                 self.logs: list[str] = []
 
+            def ocr(self, *, roi, frame):
+                return []
+
             def capture(self) -> np.ndarray:
                 if self.phase == "modal":
                     return f_modal
@@ -2047,6 +2155,80 @@ class TestIngredientSlotsOnUltrawide(unittest.TestCase):
 
         # A 16:9 detector with no squeeze cannot find these edge-anchored ellipses.
         self.assertEqual(CookingVision().inspect_slots(self._make_frame([normal, blue])).blocked_reason, "no_slots")
+
+
+class TestQuantityPlusOnUltrawide(unittest.TestCase):
+    """Quantity `+` detection across 16:9, 21:9, 32:9, and 16:10 display scales."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        tpl_path = ROOT / "resource" / "image" / "cooking" / "cook_start_btn.png"
+        cls.start_btn_bgr = cv2.imdecode(np.fromfile(str(tpl_path), dtype=np.uint8), cv2.IMREAD_COLOR)
+
+    def _make_scaled_frame(
+        self,
+        *,
+        sx: float,
+        sy: float,
+        plus_enabled: bool = True,
+        blank_white_disc: bool = False,
+    ) -> tuple[np.ndarray, tuple[int, int]]:
+        from maapetit.agent.game_view import hud_x
+
+        base = np.full((720, 1280, 3), (120, 130, 140), dtype=np.uint8)
+        bh, bw = self.start_btn_bgr.shape[:2]
+        base[647 : 647 + bh, 1052 : 1052 + bw] = self.start_btn_bgr
+        cx_ref, cy_ref = _draw_quantity_bar(base, plus_enabled=plus_enabled, knob_offset=187)
+        if blank_white_disc:
+            cv2.circle(base, (cx_ref, cy_ref), 17, (245, 245, 245), -1)
+
+        if sx == 1.0 and sy == 1.0:
+            return base, (cx_ref, cy_ref)
+
+        # Right-bottom edge-anchored HUD transform matching `GameViewport.normalize()`.
+        matrix = np.array(
+            [[sx, 0.0, 1280.0 * (1.0 - sx)], [0.0, sy, 720.0 * (1.0 - sy)]],
+            dtype=np.float32,
+        )
+        warped = cv2.warpAffine(
+            base,
+            matrix,
+            (1280, 720),
+            flags=cv2.INTER_AREA,
+            borderMode=cv2.BORDER_REPLICATE,
+        )
+        expected = (hud_x(cx_ref, sx), round(720.0 - (720.0 - cy_ref) * sy))
+        return warped, expected
+
+    def test_quantity_plus_detected_across_aspect_ratios_and_rejects_noise(self) -> None:
+        cases = (
+            ("16:9", 1.0, 1.0),
+            ("21:9", 0.744, 1.0),
+            ("32:9", 0.50, 1.0),
+            ("16:10", 1.0, 0.90),
+        )
+        for label, sx, sy in cases:
+            with self.subTest(aspect=label, sx=sx, sy=sy):
+                vision = CookingVision(
+                    horizontal_scale_fn=lambda s=sx: s,
+                    vertical_scale_fn=lambda s=sy: s,
+                )
+                active, expected = self._make_scaled_frame(sx=sx, sy=sy, plus_enabled=True)
+                plus = vision.detect_quantity_plus_button(active)
+                self.assertIsNotNone(plus, f"expected active `+` hit for {label}")
+                assert plus is not None
+                self.assertLessEqual(abs(plus.click_point[0] - expected[0]), 2)
+                self.assertLessEqual(abs(plus.click_point[1] - expected[1]), 2)
+                bx, by, bw, bh = plus.box
+                self.assertTrue(bx <= plus.click_point[0] <= bx + bw)
+                self.assertTrue(by <= plus.click_point[1] <= by + bh)
+                self.assertGreaterEqual(plus.contrast, 45.0)
+
+                dimmed, _ = self._make_scaled_frame(sx=sx, sy=sy, plus_enabled=False)
+                self.assertIsNone(vision.detect_quantity_plus_button(dimmed))
+
+                noise, _ = self._make_scaled_frame(sx=sx, sy=sy, plus_enabled=True, blank_white_disc=True)
+                self.assertIsNone(vision.detect_quantity_plus_button(noise))
 
 
 class TestAutoCookStallAnd16x10(unittest.TestCase):

@@ -2,7 +2,10 @@ import { useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { Sparkles, Star } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { uiLanguage } from '@/i18n';
+import { Segmented } from '../ui/Segmented';
 import {
+  buildDonutArcs,
   buildQualityDonutSegments,
   buildStarEstimateDonutSegments,
   type DonutSegment,
@@ -34,7 +37,7 @@ export function FishingQualityDonutCard({
   className,
 }: FishingQualityDonutCardProps) {
   const { t, i18n } = useTranslation();
-  const lang = i18n.language || 'zh-CN';
+  const lang = uiLanguage(i18n.language);
   const num = (val: number) => val.toLocaleString(lang);
   const T = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.dashboard.donut.${key}`, vars);
 
@@ -70,24 +73,10 @@ export function FishingQualityDonutCard({
 
   const hoveredSeg = segments.find((seg) => seg.id === hoveredId) ?? null;
 
-  const arcSlices = useMemo(() => {
-    if (segmentTotal <= 0) return [];
-    const nonZero = segments.filter((seg) => seg.count > 0);
-    const gapPx = nonZero.length > 1 ? 4 : 0;
-    let offset = 0;
-    return nonZero.map((seg) => {
-      const fraction = seg.count / segmentTotal;
-      const rawLength = fraction * CIRCUMFERENCE;
-      const dashLength = Math.max(2, rawLength - gapPx);
-      const slice = {
-        ...seg,
-        dashArray: `${dashLength} ${Math.max(0, CIRCUMFERENCE - dashLength)}`,
-        dashOffset: -offset,
-      };
-      offset += rawLength;
-      return slice;
-    });
-  }, [segmentTotal, segments]);
+  const arcSlices = useMemo(
+    () => buildDonutArcs(segments, CIRCUMFERENCE),
+    [segments],
+  );
 
   const normalizedWeights = normalizeStarWeights(starWeights);
   const w1 = Math.round(normalizedWeights.p1 * 100);
@@ -106,37 +95,27 @@ export function FishingQualityDonutCard({
             </span>
           )}
         </div>
-        <div role="group" aria-label={T('modeLabel')} className="mp-segmented shrink-0">
-          <button
-            type="button"
-            aria-pressed={mode === 'quality'}
-            onClick={() => {
-              setMode('quality');
-              setHoveredId(null);
-            }}
-            className={clsx('mp-seg-item', mode === 'quality' && 'active')}
-          >
-            {T('modeQuality')}
-          </button>
-          <button
-            type="button"
-            aria-pressed={mode === 'star'}
-            onClick={() => {
-              setMode('star');
-              setHoveredId(null);
-            }}
-            className={clsx('mp-seg-item', mode === 'star' && 'active')}
-          >
-            {T('modeStar')}
-          </button>
-        </div>
+        <Segmented
+          semantic="toggle"
+          ariaLabel={T('modeLabel')}
+          value={mode}
+          onChange={(value) => {
+            setMode(value);
+            setHoveredId(null);
+          }}
+          className="shrink-0"
+          options={[
+            { value: 'quality', label: T('modeQuality') },
+            { value: 'star', label: T('modeStar') },
+          ]}
+        />
       </div>
 
       <div className="p-4 flex-1 flex flex-col justify-between gap-4">
-        <div className="flex flex-col sm:flex-row items-center gap-5">
+        <div className="flex flex-col items-center gap-5 sm:flex-row sm:items-center xl:flex-1 xl:min-h-0 xl:items-stretch">
           {/* Interactive SVG Donut */}
           <div
-            className="relative flex h-[148px] w-[148px] shrink-0 items-center justify-center"
+            className="relative flex h-[148px] w-[148px] shrink-0 items-center justify-center xl:h-auto xl:w-[46%] xl:max-h-[224px] xl:max-w-[224px] xl:aspect-square xl:self-center"
             onMouseLeave={() => setHoveredId(null)}
           >
             <svg viewBox="0 0 144 144" className="h-full w-full -rotate-90 overflow-visible">
@@ -150,28 +129,26 @@ export function FishingQualityDonutCard({
                 className="stroke-bg-panel"
               />
               {arcSlices.map((slice) => {
-                const isHovered = hoveredId === slice.id;
+                const seg = slice.segment;
+                const isHovered = hoveredId === seg.id;
                 const isDimmed = hoveredId !== null && !isHovered;
                 return (
                   <circle
-                    key={slice.id}
+                    key={seg.id}
                     cx="72"
                     cy="72"
                     r={RADIUS}
                     fill="none"
-                    stroke={slice.color}
+                    stroke={seg.color}
                     strokeWidth={isHovered ? STROKE + 3.5 : STROKE}
-                    strokeDasharray={slice.dashArray}
+                    strokeDasharray={`${slice.dashLength} ${Math.max(0, CIRCUMFERENCE - slice.dashLength)}`}
                     strokeDashoffset={slice.dashOffset}
-                    strokeLinecap="round"
+                    strokeLinecap="butt"
                     opacity={isDimmed ? 0.38 : 1}
                     className="cursor-pointer transition-[stroke-width,opacity] duration-150 ease-out"
-                    onMouseEnter={() => setHoveredId(slice.id)}
-                  >
-                    <title>
-                      {`${labelForSegment(slice.id)}: ${num(slice.count)} (${slice.pct}%)`}
-                    </title>
-                  </circle>
+                    onMouseEnter={() => setHoveredId(seg.id)}
+                    aria-label={`${labelForSegment(seg.id)}: ${num(seg.count)} (${seg.pct}%)`}
+                  />
                 );
               })}
             </svg>
@@ -180,25 +157,25 @@ export function FishingQualityDonutCard({
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
               {hoveredSeg ? (
                 <>
-                  <span className="text-[11px] font-semibold text-text-secondary truncate max-w-[92px]">
+                  <span className="text-caption font-semibold text-text-secondary truncate max-w-[92px]">
                     {labelForSegment(hoveredSeg.id)}
                   </span>
                   <span className="text-xl font-bold leading-6 tabular-nums text-text-primary">
                     {hoveredSeg.pct}%
                   </span>
-                  <span className="text-[11px] tabular-nums text-text-muted">
+                  <span className="text-caption tabular-nums text-text-muted">
                     {t('stats.fishing.panel.units.fishCount', { n: num(hoveredSeg.count) })}
                   </span>
                 </>
               ) : (
                 <>
-                  <span className="text-[11px] font-medium text-text-muted">
+                  <span className="text-caption font-medium text-text-muted">
                     {mode === 'quality' ? T('centerQuality') : T('centerStar')}
                   </span>
                   <span className="text-2xl font-bold leading-7 tabular-nums text-text-primary">
                     {num(segmentTotal)}
                   </span>
-                  <span className="text-[11px] text-text-muted">
+                  <span className="text-caption text-text-muted">
                     {t('stats.fishing.panel.units.fish')}
                   </span>
                 </>
@@ -207,7 +184,7 @@ export function FishingQualityDonutCard({
           </div>
 
           {/* Interactive Legend Rows */}
-          <div className="flex-1 w-full min-w-0 space-y-2.5">
+          <div className="flex min-w-0 w-full flex-1 flex-col gap-2.5 xl:h-full xl:justify-center xl:gap-3">
             {segments.map((seg) => {
               const isHovered = hoveredId === seg.id;
               const stars = starCountForSegment(seg.id);
@@ -218,6 +195,7 @@ export function FishingQualityDonutCard({
                   onMouseLeave={() => setHoveredId(null)}
                   className={clsx(
                     'rounded-xl border px-3 py-2 transition-[border-color,background-color] duration-150 cursor-default',
+                    'xl:flex xl:flex-1 xl:flex-col xl:justify-center xl:max-h-[84px]',
                     isHovered
                       ? 'border-accent/45 bg-[var(--mp-accent-soft)]'
                       : 'border-border bg-bg-canvas/75 hover:border-border-strong',
@@ -262,7 +240,7 @@ export function FishingQualityDonutCard({
         </div>
 
         {/* Footer note explaining star-weight estimation or rare share */}
-        <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-text-muted tabular-nums">
+        <div className="pt-2.5 border-t border-border flex flex-wrap items-center justify-between gap-2 text-caption text-text-muted tabular-nums">
           {mode === 'star' ? (
             <span>{T('starFootnote', { p1: w1, p2: w2, p3: w3 })}</span>
           ) : (

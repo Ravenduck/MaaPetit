@@ -1,14 +1,23 @@
+import { useIslandResources } from './useIslandResources';
 import { useEffect, useMemo, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useShallow } from 'zustand/react/shallow';
 
+import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
 import type { TaskRunStatus } from '@/stores/types';
-import type { FishingOverlayShowMode } from '@/types/config';
+import type {
+  FishingOverlayShowMode,
+  FishingOverlayUiMode,
+  IslandScene,
+  IslandSceneMode,
+} from '@/types/config';
 import type { Instance, ProjectInterface, SelectedTask } from '@/types/interface';
 import { createOverlaySyncQueue, type OverlaySyncQueue } from '@/utils/fishingOverlayProtocol';
 import { isTauri, isWindowsOS } from '@/utils/paths';
+import { toast } from 'sonner';
+import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
 
 const FISHING_TASK_ENTRIES = new Set([
@@ -16,6 +25,12 @@ const FISHING_TASK_ENTRIES = new Set([
   'MaaPetit_CoastalFishing',
   'MaaPetit_BazaarBridgeFishing',
 ]);
+
+const BEACHCOMBING_TASK_ENTRIES = new Set([
+  'MaaPetit_Beachcombing',
+]);
+
+export type IslandActivityScene = 'fish' | 'beachcombing';
 
 function isFishingTask(
   task: Pick<SelectedTask, 'taskName' | 'customName'>,
@@ -25,8 +40,29 @@ function isFishingTask(
   return (
     FISHING_TASK_ENTRIES.has(entry) ||
     /fishing/i.test(task.taskName) ||
-    /钓鱼/.test(task.customName ?? '')
+    /钓鱼|釣魚/.test(task.customName ?? '')
   );
+}
+
+function isBeachcombingTask(
+  task: Pick<SelectedTask, 'taskName' | 'customName'>,
+  taskEntriesByName: ReadonlyMap<string, string>,
+): boolean {
+  const entry = taskEntriesByName.get(task.taskName) ?? '';
+  return (
+    BEACHCOMBING_TASK_ENTRIES.has(entry) ||
+    /beachcomb/i.test(task.taskName) ||
+    /赶海|趕海/.test(task.customName ?? '')
+  );
+}
+
+function classifyIslandTask(
+  task: Pick<SelectedTask, 'taskName' | 'customName'>,
+  taskEntriesByName: ReadonlyMap<string, string>,
+): IslandActivityScene | null {
+  if (isFishingTask(task, taskEntriesByName)) return 'fish';
+  if (isBeachcombingTask(task, taskEntriesByName)) return 'beachcombing';
+  return null;
 }
 
 /**
@@ -35,11 +71,55 @@ function isFishingTask(
  * 不把「常驻辅助 → 自动提竿」算作钓鱼挂机：常驻辅助开关在退出钓鱼甚至关闭游戏后仍保持开启，
  * 若计入会导致「仅钓鱼挂机时显示」无法自动隐藏、且悬浮窗抬头一直停在「挂机中」。
  */
-export function isFishingOverlayActive(params: {
-  instances: ReadonlyArray<Pick<Instance, 'id' | 'isRunning' | 'selectedTasks'>>;
+interface FishingTaskState {
+  instances: ReadonlyArray<Pick<Instance, 'id' | 'isRunning' | 'selectedTasks' | 'activeRunId'>>;
+  activeInstanceId?: string | null;
   instanceTaskRunStatus?: Readonly<Record<string, Readonly<Record<string, TaskRunStatus>> | undefined>>;
   projectInterface: Pick<ProjectInterface, 'task'> | null | undefined;
-}): boolean {
+}
+
+// The native island must not follow pending steps, display names or background detections.
+export function islandTask(state: FishingTaskState, mode: IslandSceneMode) {
+  const entries = new Map(state.projectInterface?.task.map(def => [def.name, def.entry]));
+  const selected = state.instances.find(inst => inst.id === state.activeInstanceId);
+  // A running secondary instance must never replace the user-selected workflow.
+  const candidates = state.activeInstanceId ? (selected ? [selected] : []) : state.instances;
+  for (const inst of candidates) {
+    if (!inst.isRunning) continue;
+    const statuses = state.instanceTaskRunStatus?.[inst.id];
+    const task = inst.selectedTasks.find(item => statuses?.[item.id] === 'running');
+    if (!task) continue;
+    const entry = entries.get(task.taskName);
+    const scene: IslandScene | null = entry
+      ? FISHING_TASK_ENTRIES.has(entry) ? 'fish' : entry === 'MaaPetit_Beachcombing' ? 'shore' : null
+      : task.taskName === 'beachcombing' ? 'shore'
+        : ['fishing_inland_lake', 'fishing_coastal', 'fishing_bazaar_bridge'].includes(task.taskName) ? 'fish' : null;
+    if (scene && (mode === 'auto' || mode === scene)) {
+      return { scene, instance: inst.id, run: inst.activeRunId ?? null };
+    }
+  }
+  return null;
+}
+
+export function isFishingOverlayActive(params: FishingTaskState): boolean {
+  return !!fishingInstance(params);
+}
+
+export function isBeachcombingOverlayActive(params: FishingTaskState): boolean {
+  return !!beachcombingInstance(params);
+}
+
+export function isIslandOverlayActive(params: FishingTaskState): boolean {
+  return !!activeIslandActivity(params);
+}
+
+function findIslandActivity(
+  params: FishingTaskState,
+  targetScene?: IslandActivityScene,
+): {
+  instance: Pick<Instance, 'id' | 'isRunning' | 'selectedTasks' | 'activeRunId'>;
+  scene: IslandActivityScene;
+} | null {
   const { instances, instanceTaskRunStatus, projectInterface } = params;
 
   const taskEntriesByName = new Map<string, string>();
@@ -47,34 +127,122 @@ export function isFishingOverlayActive(params: {
     taskEntriesByName.set(def.name, def.entry);
   }
 
-  for (const inst of instances) {
+  const matches = (scene: IslandActivityScene | null): scene is IslandActivityScene =>
+    scene !== null && (targetScene === undefined || scene === targetScene);
+
+  const selected = instances.find(inst => inst.id === params.activeInstanceId);
+  const candidates = selected ? [selected, ...instances.filter(inst => inst !== selected)] : instances;
+  for (const inst of candidates) {
     if (!inst.isRunning) continue;
 
     const statuses = instanceTaskRunStatus?.[inst.id];
     if (statuses && Object.keys(statuses).length > 0) {
       const runningTasks = inst.selectedTasks.filter((task) => statuses[task.id] === 'running');
       if (runningTasks.length > 0) {
-        if (runningTasks.some((task) => isFishingTask(task, taskEntriesByName))) {
-          return true;
+        for (const task of runningTasks) {
+          const scene = classifyIslandTask(task, taskEntriesByName);
+          if (matches(scene)) return { instance: inst, scene };
         }
         continue;
       }
 
       const nextPendingTask = inst.selectedTasks.find((task) => statuses[task.id] === 'pending');
-      if (nextPendingTask && isFishingTask(nextPendingTask, taskEntriesByName)) {
-        return true;
+      if (nextPendingTask) {
+        const scene = classifyIslandTask(nextPendingTask, taskEntriesByName);
+        if (matches(scene)) return { instance: inst, scene };
       }
       continue;
     }
 
     // 首次点击开始后后端状态尚未回推前，以队列首个启用任务为准
     const firstEnabledTask = inst.selectedTasks.find((task) => task.enabled);
-    if (firstEnabledTask && isFishingTask(firstEnabledTask, taskEntriesByName)) {
-      return true;
+    if (firstEnabledTask) {
+      const scene = classifyIslandTask(firstEnabledTask, taskEntriesByName);
+      if (matches(scene)) return { instance: inst, scene };
     }
   }
 
-  return false;
+  return null;
+}
+
+export function activeIslandActivity(params: FishingTaskState): {
+  instance: Pick<Instance, 'id' | 'isRunning' | 'selectedTasks' | 'activeRunId'>;
+  scene: IslandActivityScene;
+} | null {
+  return findIslandActivity(params);
+}
+
+export function fishingInstance(params: FishingTaskState) {
+  return findIslandActivity(params, 'fish')?.instance ?? null;
+}
+
+export function beachcombingInstance(params: FishingTaskState) {
+  return findIslandActivity(params, 'beachcombing')?.instance ?? null;
+}
+
+export interface OverlaySyncInput {
+  enabled: boolean;
+  trackActive: boolean;
+  uiMode: FishingOverlayUiMode;
+  islandSceneMode: IslandSceneMode;
+  showMode: FishingOverlayShowMode;
+  preview: boolean;
+  activeTaskState: FishingTaskState | null;
+  residentRun: string | null;
+  lastAutoScene?: IslandActivityScene;
+}
+
+export function resolveOverlaySyncState(input: OverlaySyncInput) {
+  const native = input.uiMode === 'dynamic-island';
+  const mode = input.islandSceneMode;
+  const task = !input.activeTaskState
+    ? null
+    : native
+      ? islandTask(input.activeTaskState, mode)
+      : (() => {
+          const inst = fishingInstance(input.activeTaskState);
+          return inst && { scene: 'fish' as const, run: inst.activeRunId ?? null, instance: inst.id };
+        })();
+  const resourceScene: IslandActivityScene = !native
+    ? 'fish'
+    : task?.scene === 'shore'
+      ? 'beachcombing'
+      : task?.scene === 'fish'
+        ? 'fish'
+        : mode === 'shore'
+          ? 'beachcombing'
+          : mode === 'fish'
+            ? 'fish'
+            : (input.lastAutoScene ?? 'fish');
+  const islandScene: IslandSceneMode = !native ? 'fish' : (task?.scene ?? mode);
+  const fishingActive = native ? !!task : task?.scene === 'fish';
+  const harvestInstance = null;
+  const watchResident =
+    input.trackActive &&
+    native &&
+    !task &&
+    !input.preview &&
+    !!input.residentRun &&
+    (mode === 'insect' || mode === 'shore');
+  const watchHarvest = watchResident;
+  const fishingRunId = task?.run ?? (watchHarvest ? input.residentRun || null : null);
+  const taskActive = !!task;
+  const preview = input.enabled && input.preview;
+  const visible = shouldShowFishingOverlay(input.enabled, input.showMode, taskActive, preview);
+  const loadResources = input.trackActive && native && (visible || watchHarvest);
+  return {
+    task,
+    resourceScene,
+    islandScene,
+    fishingActive,
+    harvestInstance,
+    watchHarvest,
+    fishingRunId,
+    taskActive,
+    preview,
+    visible,
+    loadResources,
+  };
 }
 
 export function shouldShowFishingOverlay(
@@ -89,15 +257,23 @@ export function shouldShowFishingOverlay(
 interface FishingOverlaySyncPayload {
   enabled: boolean;
   visible: boolean;
+  placementMode: string;
   position: string;
   customX: number | null;
   customY: number | null;
+  desktopCustomX: number | null;
+  desktopCustomY: number | null;
   collapsed: boolean;
   antiCapture: boolean;
   clickThroughLocked: boolean;
   opacity: number;
   headerHeight: number;
   fishingActive: boolean;
+  fishingRunId: string | null;
+  nativeSummary: ReturnType<typeof useIslandResources>;
+  islandScene: IslandSceneMode;
+  harvestInstance: string | null;
+  watchHarvest: boolean;
   preview: boolean;
   previewResetNonce: number;
   language: string;
@@ -145,6 +321,7 @@ export function useFishingOverlaySync(ready: boolean) {
       trackActive
         ? {
             instances: state.instances,
+            activeInstanceId: state.activeInstanceId,
             instanceTaskRunStatus: state.instanceTaskRunStatus,
             projectInterface: state.projectInterface,
           }
@@ -174,14 +351,61 @@ export function useFishingOverlaySync(ready: boolean) {
     };
   }, []);
 
-  const fishingActive = useMemo(() => {
-    if (!trackActive || !activeTaskState) return false;
-    return isFishingOverlayActive({
-      instances: activeTaskState.instances,
-      instanceTaskRunStatus: activeTaskState.instanceTaskRunStatus,
-      projectInterface: activeTaskState.projectInterface,
-    });
-  }, [trackActive, activeTaskState]);
+  const lastAutoSceneRef = useRef<IslandActivityScene>('fish');
+  const residentRun = useExplorationStore(state =>
+    state.enabled && state.status === 'running' ? state.runId ?? null : null);
+  const syncState = useMemo(
+    () =>
+      resolveOverlaySyncState({
+        enabled: fishingOverlay.enabled,
+        trackActive,
+        uiMode: fishingOverlay.uiMode,
+        islandSceneMode: fishingOverlay.islandScene,
+        showMode: fishingOverlay.showMode,
+        preview: fishingOverlayPreview,
+        activeTaskState,
+        residentRun,
+        lastAutoScene:
+          fishingOverlayPreview && fishingOverlay.islandScene === 'auto'
+            ? 'fish'
+            : lastAutoSceneRef.current,
+      }),
+    [
+      fishingOverlay.enabled,
+      trackActive,
+      fishingOverlay.uiMode,
+      fishingOverlay.islandScene,
+      fishingOverlay.showMode,
+      fishingOverlayPreview,
+      activeTaskState,
+      residentRun,
+    ],
+  );
+  useEffect(() => {
+    if (syncState.task) {
+      lastAutoSceneRef.current = syncState.task.scene === 'shore' ? 'beachcombing' : 'fish';
+    } else if (fishingOverlayPreview && fishingOverlay.islandScene === 'auto') {
+      lastAutoSceneRef.current = 'fish';
+    }
+  }, [syncState.task, fishingOverlayPreview, fishingOverlay.islandScene]);
+  const {
+    resourceScene,
+    islandScene,
+    fishingActive,
+    harvestInstance,
+    watchHarvest,
+    fishingRunId,
+    preview,
+    visible,
+    loadResources,
+  } = syncState;
+
+  const nativeSummary = useIslandResources(
+    loadResources,
+    fishingOverlay.islandTheme,
+    theme,
+    resourceScene,
+  );
 
   // 监听悬浮窗内的交互回写（仅在 Windows 桌面端且悬浮窗开启时挂载，关闭时零订阅开销）
   useEffect(() => {
@@ -189,20 +413,40 @@ export function useFishingOverlaySync(ready: boolean) {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    void listen<{ position?: string; customX?: number; customY?: number }>(
-      'fishing-overlay-position-changed',
-      (event) => {
-        if (disposed || !event.payload) return;
-        const { customX, customY } = event.payload;
-        if (typeof customX === 'number' && typeof customY === 'number') {
+    void listen('fishing-overlay-capture-failed', () => {
+      if (disposed) return;
+      const message = i18n.t('settings.fishingOverlayCaptureFailed');
+      loggers.app.warn(message);
+      toast.warning(message, { id: 'fishing-overlay-capture-failed', duration: 10000 });
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisteners.push(fn);
+    });
+
+    void listen<{
+      placementMode?: string;
+      position?: string;
+      customX?: number;
+      customY?: number;
+    }>('fishing-overlay-position-changed', (event) => {
+      if (disposed || !event.payload) return;
+      const { placementMode, customX, customY } = event.payload;
+      if (typeof customX === 'number' && typeof customY === 'number') {
+        if (placementMode === 'desktop') {
+          setFishingOverlay({
+            position: 'custom',
+            desktopCustomX: Math.round(customX),
+            desktopCustomY: Math.round(customY),
+          });
+        } else {
           setFishingOverlay({
             position: 'custom',
             customX: Math.round(customX),
             customY: Math.round(customY),
           });
         }
-      },
-    ).then((fn) => {
+      }
+    }).then((fn) => {
       if (disposed) fn();
       else unlisteners.push(fn);
     });
@@ -234,26 +478,26 @@ export function useFishingOverlaySync(ready: boolean) {
     if (!isWindowsTauri) return;
     if (!fishingOverlay.enabled && !hasActivatedRef.current) return;
 
-    const preview = fishingOverlay.enabled && fishingOverlayPreview;
-    const visible = shouldShowFishingOverlay(
-      fishingOverlay.enabled,
-      fishingOverlay.showMode,
-      fishingActive,
-      preview,
-    );
-
     syncQueueRef.current?.enqueue({
       enabled: fishingOverlay.enabled,
       visible,
+      placementMode: fishingOverlay.placementMode,
       position: fishingOverlay.position,
       customX: fishingOverlay.customX ?? null,
       customY: fishingOverlay.customY ?? null,
+      desktopCustomX: fishingOverlay.desktopCustomX ?? null,
+      desktopCustomY: fishingOverlay.desktopCustomY ?? null,
       collapsed: fishingOverlay.collapsed,
       antiCapture: fishingOverlay.antiCapture,
       clickThroughLocked: fishingOverlay.clickThroughLocked,
       opacity: fishingOverlay.opacity / 100,
       headerHeight: 36,
       fishingActive,
+      fishingRunId,
+      islandScene,
+      harvestInstance,
+      watchHarvest,
+      nativeSummary,
       preview,
       previewResetNonce: fishingOverlayPreviewResetNonce,
       language,
@@ -270,10 +514,22 @@ export function useFishingOverlaySync(ready: boolean) {
   }, [
     isWindowsTauri,
     fishingOverlay,
-    fishingOverlayPreview,
     fishingOverlayPreviewResetNonce,
     fishingActive,
+    fishingRunId,
+    visible,
+    preview,
+    islandScene,
+    harvestInstance,
+    watchHarvest,
+    nativeSummary,
     language,
     theme,
   ]);
+}
+
+// Keep live data updates out of the main application render tree.
+export function FishingOverlaySyncBridge({ ready }: { ready: boolean }) {
+  useFishingOverlaySync(ready);
+  return null;
 }

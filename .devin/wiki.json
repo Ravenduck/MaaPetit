@@ -149,7 +149,7 @@
     },
     {
       "title": "自定义识别",
-      "purpose": "说明 agent/recognition/ 下的自定义识别实现及其与视觉模块（fishing_vision.py、coastal_vision.py、cooking_vision.py、crafting_vision.py、food_vision.py、jump_vision.py、rhythm_vision.py、game_view.py、ort_ctypes.py）的配合方式。",
+      "purpose": "说明 agent/recognition/ 下的自定义识别实现及其与视觉模块（fishing_vision.py、coastal_vision.py、cooking_vision.py、crafting_vision.py、stamina/vision.py、jump_vision.py、rhythm_vision.py、game_view.py、ort_ctypes.py）的配合方式。",
       "parent": "Agent 运行时",
       "page_notes": [
         {
@@ -199,7 +199,7 @@
     },
     {
       "title": "AI 与 MCP 服务",
-      "purpose": "说明 src/maapetit/mcp.py 与 ai/mcp_server.py 提供的 MCP 服务接口、工具清单、与内置技能（ai/skills/maapetit-setup）的协作方式。参考 docs/zh-cn/protocol/mcp-protocol.md、ai/README.md。",
+      "purpose": "说明 src/maapetit/mcp/ 与 ai/mcp_server.py 提供的 MCP 服务接口、工具清单、与内置技能（ai/skills/maapetit-setup）的协作方式。参考 docs/zh-cn/protocol/mcp-protocol.md、ai/README.md。",
       "parent": "项目概览",
       "page_notes": [
         {

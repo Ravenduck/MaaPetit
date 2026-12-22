@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { parseBackupSuffix, sanitizeCredentialBackup } from '@/services/configService';
+import { backupLabel, parseBackupSuffix, sanitizeCredentialBackup } from '@/services/configService';
 
 const CDK = 'SUPER_SECRET_CDK_1234';
 const PAT = 'ghp_SUPERSECRETPATVALUE';
@@ -74,6 +74,38 @@ describe('configService.sanitizeCredentialBackup', () => {
     }
   });
 
+  it('strips ServerChan Max and Telegram credentials from backups while keeping v2 ciphertext and metadata', () => {
+    const key = 'scx-475415-AbCdEfGhIjKlMnOpQrStUvWx';
+    const input = JSON.stringify({
+      settings: {
+        externalNotification: {
+          configs: [
+            { id: 'scm', type: 'serverChanMax', enabled: true, sendKey: key },
+            { id: 'sealed', type: 'serverChanMax', sendKey: 'enc:v2:kept' },
+            { id: 'empty', type: 'serverChanMax', sendKey: '' },
+            { id: 'tg', type: 'telegram', botToken: 'secret', chatId: '-77777', messageThreadId: '33' },
+          ],
+        },
+      },
+    });
+    const output = sanitizeCredentialBackup(input);
+    expect(output).not.toBeNull();
+    expect(output as string).not.toContain(key);
+    const configs = JSON.parse(output as string).settings.externalNotification.configs;
+    expect(configs[0]).toEqual({ id: 'scm', type: 'serverChanMax', enabled: true });
+    expect(configs[1].sendKey).toBe('enc:v2:kept');
+    expect(configs[2].sendKey).toBe('');
+    expect(configs[3]).toEqual({ id: 'tg', type: 'telegram', enabled: false });
+  });
+
+  it('pauses a Telegram backup if redaction would broaden the audience', () => {
+    const sealed = { type: 'telegram', enabled: true, botToken: 'enc:v2:bot', chatId: 'enc:v2:chat' };
+    for (const messageThreadId of ['42', 42, null]) {
+      const result = sanitizeCredentialBackup(JSON.stringify({ ...sealed, messageThreadId }));
+      expect(JSON.parse(result!)).toEqual({ ...sealed, enabled: false });
+    }
+  });
+
   it('strips credential fields nested inside arrays', () => {
     const input = JSON.stringify({
       groups: [
@@ -129,6 +161,14 @@ describe('configService.sanitizeCredentialBackup', () => {
   it('returns null for comment-only content that may still embed a secret', () => {
     const input = `// cdk: ${CDK}\n// githubPat: ${PAT}`;
     expect(sanitizeCredentialBackup(input)).toBeNull();
+  });
+});
+
+describe('backupLabel', () => {
+  it('shows host wall time for current and legacy backup names', () => {
+    expect(backupLabel('mxu-MaaPetit-20261218-090510.345678.json')).toBe('2026-12-18 09:05:10');
+    expect(backupLabel('mxu-MaaPetit-20261218-090510-2.json')).toBe('2026-12-18 09:05:10');
+    expect(backupLabel('manual.json')).toBe('manual.json');
   });
 });
 

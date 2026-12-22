@@ -1,15 +1,21 @@
-import { useEffect, useMemo } from 'react';
+import { SegmentedButton } from './ui/Segmented';
+import { PageFrame, PageHeader } from '@/components/ui/PageFrame';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useModalFocusTrap } from './ui/Modal';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import {
+  Bell,
+  Settings,
+  Volume2,
+  VolumeX,
   BookOpen,
   Bug,
   ChevronsUp,
   ClipboardList,
   Compass,
   CookingPot,
-  ExternalLink,
   Fish,
   Footprints,
   Gift,
@@ -17,6 +23,8 @@ import {
   Hand,
   MessageSquareMore,
   Music,
+  Minus,
+  Plus,
   Rabbit,
   RotateCcw,
   Shell,
@@ -32,11 +40,20 @@ import {
   useExplorationStore,
 } from '@/services/explorationService';
 import {
+  canRemindStarOrder,
+  defaultStarOrderOptions,
+  starOrderPrices,
+  maxStarOrderQuietPeriods,
+  type QuietPeriod,
+  type StarOrderOptions,
   explorationFeatures,
   type ExplorationCategory,
   type ExplorationFeature,
 } from '@/types/exploration';
+import { GroupSelection } from './ui/GroupSelection';
 import { SwitchTrack } from './ui/SwitchTrack';
+import { Button } from './ui/Button';
+import { StatusBadge } from './ui/StatusBadge';
 import { openDocsPage } from '@/utils/docsLinks';
 
 export interface AssistItemMeta {
@@ -63,33 +80,26 @@ export const ASSIST_ITEMS: readonly AssistItemMeta[] = [
   { key: 'AssistCrafting', category: 'activity', icon: Hammer },
   { key: 'AssistFootprints', category: 'claim', icon: Footprints },
   { key: 'AssistEncyclopedia', category: 'claim', icon: BookOpen },
+  ...(canRemindStarOrder ? [{ key: 'AssistStarOrder' as const, category: 'claim' as const, icon: Bell }] : []),
 ];
 
 interface CategoryMeta {
   id: ExplorationCategory;
   icon: LucideIcon;
-  badgeTone: string;
-  countTone: string;
 }
 
 const CATEGORIES: readonly CategoryMeta[] = [
   {
     id: 'explore',
     icon: Compass,
-    badgeTone: 'bg-sky-500/16 text-sky-700 dark:text-sky-300',
-    countTone: 'bg-sky-500/16 text-sky-700 dark:text-sky-300',
   },
   {
     id: 'activity',
     icon: Fish,
-    badgeTone: 'bg-emerald-500/16 text-emerald-700 dark:text-emerald-300',
-    countTone: 'bg-emerald-500/16 text-emerald-700 dark:text-emerald-300',
   },
   {
     id: 'claim',
     icon: Gift,
-    badgeTone: 'bg-amber-500/16 text-amber-700 dark:text-amber-300',
-    countTone: 'bg-amber-500/16 text-amber-700 dark:text-amber-300',
   },
 ];
 
@@ -116,27 +126,46 @@ export function ResidentAssistModal({
     (pickupModeOption.caseName === 'hold' || pickupModeOption.caseName === 'step_forward')
       ? pickupModeOption.caseName
       : 'tap';
+  const rhythmAudioOption = useAppStore((state) => state.globalOptionValues.AssistRhythmAudio);
+  // AssistRhythmAudio defaults to on (default_case "Yes").
+  const rhythmAudio = rhythmAudioOption?.type === 'switch' ? rhythmAudioOption.value : true;
   const { enabled: assistEnabled, status: assistStatus, error: assistError } =
     useExplorationStore();
   const isPage = variant === 'page';
-
-  useEffect(() => {
-    if (!open || isPage) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, isPage, onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const orderCard = useRef<HTMLDivElement>(null);
+  const orderDialog = useRef<HTMLDialogElement>(null);
+  const [compactOrders, setCompactOrders] = useState(false);
+  const orderEnabled = explorationSettings.AssistStarOrder;
+  useLayoutEffect(() => {
+    const card = orderCard.current;
+    if (!open || !orderEnabled || !card) return;
+    const observer = new ResizeObserver(([entry]) => {
+      // Leave room for both time selectors, independent of which switches are on.
+      setCompactOrders(entry.contentRect.width < (language.startsWith('zh') ? 588 : 768));
+    });
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [open, orderEnabled, language, isPage]);
+  useModalFocusTrap({
+    active: open && !isPage,
+    containerRef: panelRef,
+    initialFocusRef: panelRef,
+    nativeDialogRef: orderDialog,
+    onEscape: onClose,
+  });
 
   const selectedCount = useMemo(
     () => ASSIST_ITEMS.filter((item) => !!explorationSettings[item.key]).length,
     [explorationSettings],
   );
   const totalCount = ASSIST_ITEMS.length;
+  const starMuted = explorationSettings.starOrderMuted === true;
+  const soundAction = t(starMuted ? 'residentAssist.features.AssistStarOrder.unmute' : 'residentAssist.features.AssistStarOrder.mute');
+
+  const preferencesLabel = t('residentAssist.features.AssistStarOrder.preferences');
+  const orderOptions = explorationSettings.starOrderOptions ?? defaultStarOrderOptions;
+  const toggleMute = () => useAppStore.getState().setExplorationFeature('starOrderMuted', !starMuted);
 
   if (!open) return null;
 
@@ -144,6 +173,13 @@ export function ResidentAssistModal({
     useAppStore.getState().setGlobalOptionValue('AssistPickupMode', {
       type: 'select',
       caseName: mode,
+    });
+  };
+
+  const handleToggleRhythmAudio = (next: boolean) => {
+    useAppStore.getState().setGlobalOptionValue('AssistRhythmAudio', {
+      type: 'switch',
+      value: next,
     });
   };
 
@@ -203,90 +239,57 @@ export function ResidentAssistModal({
     for (const feature of explorationFeatures) {
       store.setExplorationFeature(feature.key, feature.defaultValue);
     }
+    if (canRemindStarOrder) {
+      store.setExplorationFeature('starOrderMuted', false);
+      store.setStarOrderOptions(defaultStarOrderOptions);
+    }
   };
 
   const headerContent = isPage ? (
-    <header className="mp-page-header">
-      <div className="mp-page-header-left">
-        <h1 className="mp-page-title">{t('redesign.nav.assist')}</h1>
-        <span
-          className={clsx(
-            'mp-pill shrink-0',
-            assistEnabled
-              ? assistStatus === 'error'
-                ? 'mp-pill-warn'
-                : 'mp-pill-ok'
-              : 'mp-pill-neutral',
-          )}
+    <PageHeader
+      title={t('redesign.nav.assist')}
+      context={
+        <StatusBadge
+          tone={assistStatus === 'error' ? 'warning' : assistStatus === 'running' ? 'accent' : 'neutral'}
+          tooltip={getExplorationStatusLabel(assistStatus)}
         >
-          <span
-            className={clsx(
-              'h-1.5 w-1.5 rounded-full',
-              assistEnabled
-                ? assistStatus === 'running'
-                  ? 'bg-success animate-pulse'
-                  : assistStatus === 'error'
-                    ? 'bg-warning'
-                    : 'bg-success'
-                : 'bg-text-muted/70',
-            )}
-          />
-          <span>
-            {getExplorationStatusLabel(assistStatus)} · {selectedCount}/{totalCount}
+          {selectedCount}/{totalCount}
+        </StatusBadge>
+      }
+      actions={
+        <>
+          <Button
+            variant="quiet"
+            icon={<BookOpen className="h-3.5 w-3.5" />}
+            collapseLabel
+            tooltip={t('docs.openTutorialHint', '在文档中心查看对应教程')}
+            ariaLabel={t('docs.tutorial', '教程')}
+            data-testid="resident-assist-docs-link"
+            onClick={() => void openDocsPage('manual/features/resident-assist/', language)}
+          >
+            {t('docs.tutorial', '教程')}
+          </Button>
+          <span className="hidden md:inline-flex h-8 items-center gap-1.5 text-xs text-text-secondary">
+            <kbd className="mp-kbd">{hotkeyLabel}</kbd>
           </span>
-        </span>
-      </div>
-
-      <div className="mp-page-header-right">
-        <button
-          type="button"
-          data-testid="resident-assist-docs-link"
-          onClick={() => void openDocsPage('manual/features/resident-assist/', language)}
-          title={t('docs.openTutorialHint', '在文档中心查看对应教程')}
-          className="mp-btn mp-btn-sm mp-header-action"
-        >
-          <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="mp-header-action-label">{t('docs.tutorial', '教程文档')}</span>
-          <ExternalLink className="h-3 w-3 opacity-70 mp-header-action-label" aria-hidden="true" />
-        </button>
-        <button
-          type="button"
-          onClick={handleResetDefaults}
-          title={t('residentAssist.resetDefaults')}
-          className="mp-btn mp-btn-sm mp-header-action"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          <span className="mp-header-action-label">{t('residentAssist.resetDefaults')}</span>
-        </button>
-        <button
-          type="button"
-          onClick={handleDisableAll}
-          disabled={selectedCount === 0}
-          className="mp-btn mp-btn-sm"
-        >
-          <span>{t('residentAssist.disableAll')}</span>
-        </button>
-        <span className="w-px h-4 bg-border-strong mx-0.5 hidden md:inline-block" aria-hidden="true" />
-        <span className="hidden md:inline-flex h-8 items-center gap-1.5 text-xs text-text-secondary">
-          <kbd className="mp-kbd">{hotkeyLabel}</kbd>
-        </span>
-        <label
-          className="relative flex cursor-pointer items-center gap-2 text-[13px] font-medium text-text-primary whitespace-nowrap"
-          title={t('residentAssist.masterTooltip')}
-        >
-          <span>{t('residentAssist.masterSwitchLabel')}</span>
-          <input
-            type="checkbox"
-            role="switch"
-            data-testid="resident-assist-master-input"
-            className="peer sr-only"
-            checked={assistEnabled}
-            onChange={(event) => handleToggleMaster(event.target.checked)}
-          />
-          <SwitchTrack checked={assistEnabled} />
-        </label>
-      </div>
-    </header>
+          <label
+            className="relative flex cursor-pointer items-center gap-2 text-reading font-medium text-text-primary whitespace-nowrap"
+            data-mp-tooltip={t('residentAssist.masterTooltip')}
+          >
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label={t('residentAssist.masterSwitchLabel')}
+              data-testid="resident-assist-master-input"
+              className="peer sr-only"
+              checked={assistEnabled}
+              onChange={(event) => handleToggleMaster(event.target.checked)}
+            />
+            <SwitchTrack checked={assistEnabled} />
+          </label>
+        </>
+      }
+    />
   ) : (
     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border bg-bg-primary/60 px-5 py-3.5">
       <div className="flex min-w-0 items-center gap-3">
@@ -304,7 +307,7 @@ export function ResidentAssistModal({
         </div>
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-1.5">
-            <h2 className="text-[15px] font-semibold tracking-tight text-text-primary">
+            <h2 className="text-heading font-semibold tracking-tight text-text-primary">
               {t('residentAssist.modalTitle')}
             </h2>
             <span className="mp-kbd">{hotkeyLabel}</span>
@@ -355,7 +358,7 @@ export function ResidentAssistModal({
               : 'border-border/80 bg-bg-secondary text-text-primary hover:border-accent/35 hover:bg-bg-hover',
             selectedCount === 0 && !assistEnabled && 'opacity-50 cursor-not-allowed',
           )}
-          title={t('residentAssist.masterTooltip')}
+          data-mp-tooltip={t('residentAssist.masterTooltip')}
         >
           <span>{t('residentAssist.masterSwitchLabel')}</span>
           <input
@@ -394,16 +397,16 @@ export function ResidentAssistModal({
       {/* 主体：桌面端 Chapter 8 三张白卡 + 2 列 1px 分割线网格 / 移动端分组卡片 */}
       <div
         className={clsx(
-          'flex-1 min-h-0 overflow-y-auto',
-          isPage ? 'px-6 py-4' : 'p-4 sm:p-5',
+          isPage ? 'grow shrink-0 px-[var(--mp-page-gutter)] py-4' : 'flex-1 min-h-0 overflow-y-auto p-4 sm:p-5',
         )}
       >
         <div className={clsx(isPage ? 'w-full space-y-3' : 'space-y-3.5')}>
           {CATEGORIES.map((category) => {
             const GroupIcon = category.icon;
+            const group = category.id === 'claim' && canRemindStarOrder ? 'claimAndRemind' : category.id;
             const items = ASSIST_ITEMS.filter((item) => item.category === category.id);
             const groupSelected = items.filter((item) => !!explorationSettings[item.key]).length;
-            const allOn = groupSelected === items.length;
+            const groupTitle = t(`residentAssist.groups.${group}.title`);
             return (
               <section
                 key={category.id}
@@ -417,46 +420,32 @@ export function ResidentAssistModal({
                   className={clsx(
                     isPage
                       ? 'mp-card-head !py-2.5'
-                      : 'flex flex-wrap items-center justify-between gap-2 px-0.5',
+                      : 'flex items-center justify-between gap-2 px-0.5',
                   )}
                 >
                   <div className="flex min-w-0 items-center gap-2">
                     {!isPage && (
                       <span
-                        className={clsx(
-                          'flex h-6 w-6 shrink-0 items-center justify-center rounded-lg self-center',
-                          category.badgeTone,
-                        )}
+                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg self-center mp-accent-tint"
                       >
                         <GroupIcon className="h-3.5 w-3.5" />
                       </span>
                     )}
                     <h2 className="mp-card-title">
-                      {t(`residentAssist.groups.${category.id}.title`)}
+                      {groupTitle}
                     </h2>
                     <span className="hidden truncate text-xs text-text-muted sm:inline">
-                      {t(`residentAssist.groups.${category.id}.desc`)}
+                      {t(`residentAssist.groups.${group}.desc`)}
                     </span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className={clsx(
-                        'mp-pill',
-                        groupSelected > 0 ? 'mp-pill-accent' : 'mp-pill-neutral',
-                      )}
-                    >
-                      {groupSelected}/{items.length}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => handleToggleCategory(category.id, !allOn)}
-                      className="mp-btn mp-btn-sm mp-btn-ghost !h-7 !px-2 text-xs"
-                    >
-                      {allOn
-                        ? t('residentAssist.disableGroup')
-                        : t('residentAssist.enableGroup')}
-                    </button>
-                  </div>
+                  <GroupSelection
+                    label={groupTitle}
+                    selected={groupSelected}
+                    total={items.length}
+                    selectLabel={t('residentAssist.enableGroup')}
+                    clearLabel={t('residentAssist.disableGroup')}
+                    onChange={(enabled) => handleToggleCategory(category.id, enabled)}
+                  />
                 </div>
 
                 <div
@@ -479,9 +468,11 @@ export function ResidentAssistModal({
                     return (
                       <div
                         key={item.key}
+                        ref={item.key === 'AssistStarOrder' ? orderCard : undefined}
                         onClick={() => handleToggleFeature(item.key, !checked)}
                         className={clsx(
                           'relative flex cursor-pointer items-center justify-between gap-3 transition-colors',
+                          item.key === 'AssistStarOrder' && checked && !compactOrders && 'flex-wrap !gap-y-0',
                           isPage
                             ? clsx(
                                 'px-4 py-2.5',
@@ -491,15 +482,15 @@ export function ResidentAssistModal({
                                 checked
                                   ? isLive && assistStatus === 'error'
                                     ? 'bg-warning/10'
-                                    : 'bg-[var(--mp-accent-soft)]/50'
-                                  : 'bg-bg-elevated hover:bg-bg-hover/50',
+                                    : 'bg-[var(--mp-selected-bg)]/60 hover:bg-[var(--mp-selected-bg)]'
+                                  : 'hover:bg-bg-hover',
                               )
                             : clsx(
                                 'items-start rounded-xl border p-3',
                                 checked
                                   ? isLive && assistStatus === 'error'
                                     ? 'border-warning/45 bg-warning/10'
-                                    : 'border-accent/40 bg-accent/8'
+                                    : 'border-transparent bg-[var(--mp-selected-bg)]'
                                   : 'border-border/70 bg-bg-secondary/80 hover:border-border-strong hover:bg-bg-hover/65',
                               ),
                         )}
@@ -512,7 +503,7 @@ export function ResidentAssistModal({
                                 checked
                                   ? isLive && assistStatus === 'error'
                                     ? 'bg-warning/18 text-warning'
-                                    : category.badgeTone
+                                    : 'mp-accent-tint'
                                   : 'bg-bg-tertiary text-text-secondary',
                               )}
                             >
@@ -526,9 +517,9 @@ export function ResidentAssistModal({
                                   'leading-5 text-text-primary',
                                   isPage
                                     ? checked
-                                      ? 'text-[13.5px] font-semibold'
-                                      : 'text-[13.5px] font-medium'
-                                    : 'text-[13px] font-semibold',
+                                      ? 'text-reading font-semibold'
+                                      : 'text-reading font-medium'
+                                    : 'text-reading font-semibold',
                                 )}
                               >
                                 {itemLabel}
@@ -542,40 +533,80 @@ export function ResidentAssistModal({
                                 'mt-0.5 text-xs leading-[18px] text-text-muted',
                                 isPage && 'line-clamp-2',
                               )}
-                              title={itemHint}
                             >
                               {itemHint}
                             </p>
                             {item.key === 'AssistPickup' && (
                               <div
-                                className="mt-2 flex flex-wrap gap-1.5"
+                                role="group"
+                                aria-label={itemLabel}
+                                className="mp-segmented mt-2 max-w-full !items-stretch"
                                 onClick={(event) => event.stopPropagation()}
                               >
                                 {PICKUP_MODES.map((mode) => {
                                   const active = pickupMode === mode;
                                   return (
-                                    <button
+                                    <SegmentedButton
                                       key={mode}
-                                      type="button"
                                       onClick={(event) => {
                                         event.stopPropagation();
                                         handleSelectPickupMode(mode);
                                       }}
-                                      className={clsx(
-                                        'h-6 rounded-full border px-2.5 text-xs font-medium transition-colors',
-                                        active
-                                          ? 'border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] text-accent font-semibold'
-                                          : 'border-border bg-bg-canvas text-text-secondary hover:border-accent/40 hover:text-text-primary',
-                                      )}
+                                      className="min-w-0 !h-auto min-h-6 !whitespace-normal !px-1.5 py-1 !text-xs leading-tight [overflow-wrap:anywhere]"
+                                      active={active}
                                     >
                                       {t(`residentAssist.features.AssistPickupModes.${mode}`)}
-                                    </button>
+                                    </SegmentedButton>
                                   );
                                 })}
                               </div>
                             )}
+                            {item.key === 'AssistRhythm' && (
+                              <label
+                                className="relative mt-2 flex w-fit max-w-full cursor-pointer items-start gap-2"
+                                onClick={(event) => event.stopPropagation()}
+                              >
+                                <input
+                                  type="checkbox"
+                                  role="switch"
+                                  aria-label={t('residentAssist.features.AssistRhythmAudio.label')}
+                                  className="peer sr-only"
+                                  checked={rhythmAudio}
+                                  onChange={(event) => handleToggleRhythmAudio(event.target.checked)}
+                                />
+                                <SwitchTrack checked={rhythmAudio} compact />
+                                <span className="min-w-0 text-xs leading-4">
+                                  <span className="font-medium text-text-primary">
+                                    {t('residentAssist.features.AssistRhythmAudio.label')}
+                                  </span>
+                                  <span className="text-text-muted">
+                                    {' · '}
+                                    {t('residentAssist.features.AssistRhythmAudio.hint')}
+                                  </span>
+                                </span>
+                              </label>
+                            )}
                           </div>
                         </div>
+                        {item.key === 'AssistStarOrder' && checked && (
+                          <button
+                            type="button"
+                            aria-pressed={compactOrders ? undefined : starMuted}
+                            aria-haspopup={compactOrders ? 'dialog' : undefined}
+                            aria-label={compactOrders ? preferencesLabel : soundAction}
+                            data-mp-tooltip={compactOrders ? preferencesLabel : soundAction}
+                            className="inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-text-secondary hover:bg-bg-hover hover:text-text-primary focus-visible:outline-2 focus-visible:outline-accent"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              if (compactOrders) {
+                                event.currentTarget.focus({ preventScroll: true });
+                                orderDialog.current?.showModal();
+                              } else toggleMute();
+                            }}
+                          >
+                            {compactOrders ? <Settings className="size-4" /> : starMuted ? <VolumeX className="size-4" /> : <Volume2 className="size-4" />}
+                          </button>
+                        )}
                         <div className="shrink-0">
                           <input
                             type="checkbox"
@@ -590,6 +621,32 @@ export function ResidentAssistModal({
                           />
                           <SwitchTrack checked={checked} />
                         </div>
+                        {item.key === 'AssistStarOrder' && checked && (
+                          compactOrders ? (
+                            <dialog ref={orderDialog} aria-label={itemLabel}
+                              className="m-auto w-96 max-w-[94vw] cursor-default rounded-xl border border-border bg-bg-primary p-4 text-text-primary shadow-xl backdrop:bg-black/30"
+                              onKeyDown={event => {
+                                if (isPage || event.key !== 'Tab') event.stopPropagation();
+                              }}
+                              onClick={event => {
+                                event.stopPropagation();
+                                if (event.target === event.currentTarget) event.currentTarget.close();
+                              }}>
+                              <div className="flex items-center justify-between border-b border-border pb-2 text-sm font-semibold">
+                                {itemLabel}
+                                <button type="button" className="mp-btn mp-btn-sm" onClick={() => orderDialog.current?.close()}>
+                                  {t('residentAssist.done')}
+                                </button>
+                              </div>
+                              <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-text-secondary">
+                                <input type="checkbox" role="switch" className="peer sr-only" checked={starMuted} onChange={toggleMute} />
+                                <SwitchTrack checked={starMuted} compact />
+                                {t('residentAssist.features.AssistStarOrder.mute')}
+                              </label>
+                              <OrderPreferences value={orderOptions} compact />
+                            </dialog>
+                          ) : <OrderPreferences value={orderOptions} />
+                        )}
                       </div>
                     );
                   })}
@@ -600,7 +657,7 @@ export function ResidentAssistModal({
         </div>
       </div>
 
-      {/* 弹窗底栏（桌面独立页已将恢复默认/全部关闭放至顶部操作栏） */}
+      {/* 弹窗底栏 */}
       {!isPage && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-bg-primary/60 px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -640,9 +697,9 @@ export function ResidentAssistModal({
 
   if (isPage) {
     return (
-      <div className="flex h-full min-h-0 flex-col bg-bg-canvas">
+      <PageFrame>
         {bodyContent}
-      </div>
+      </PageFrame>
     );
   }
 
@@ -650,11 +707,17 @@ export function ResidentAssistModal({
     <div
       className="fixed inset-x-0 bottom-0 top-[var(--mp-titlebar-height,0px)] z-[130] flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target !== event.currentTarget) return;
+        // Keep the browser's default mousedown from blurring the restored trigger.
+        event.preventDefault();
+        onClose();
       }}
     >
       <div
         role="dialog"
+        ref={panelRef}
+        tabIndex={-1}
+        data-mp-expand=""
         aria-modal="true"
         aria-label={t('residentAssist.modalTitle')}
         className="flex max-h-[86vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-bg-secondary shadow-2xl"
@@ -663,5 +726,79 @@ export function ResidentAssistModal({
       </div>
     </div>,
     document.body,
+  );
+}
+
+function OrderPreferences({ value, compact }: { value: StarOrderOptions; compact?: boolean }) {
+  const { t } = useTranslation();
+  const label = (key: string) => t(`residentAssist.features.AssistStarOrder.${key}`);
+  const change = (patch: Partial<StarOrderOptions>) =>
+    useAppStore.getState().setStarOrderOptions({ ...value, ...patch });
+  const periods: QuietPeriod[] = [{ from: value.from, until: value.until }, ...(value.extraQuiet ?? [])];
+  const setPeriods = ([first, ...rest]: QuietPeriod[]) =>
+    change({ ...first, extraQuiet: rest.length ? rest.slice(0, maxStarOrderQuietPeriods - 1) : undefined });
+  const timeButton = 'inline-flex size-7 shrink-0 items-center justify-center rounded-md hover:bg-bg-hover focus-visible:outline-2 focus-visible:outline-accent';
+  const style = 'h-7 rounded-md border border-border bg-bg-primary px-1.5 text-xs text-text-primary';
+  const hours = Array.from({ length: 24 }, (_, i) =>
+    <option key={i} value={i}>{String(i).padStart(2, '0')}:00</option>);
+  return (
+    <div role="group" aria-label={label('label')} onClick={event => event.stopPropagation()}
+      className={clsx('flex w-full cursor-default gap-x-3 gap-y-3 text-xs text-text-secondary',
+        compact ? 'mt-3 flex-col' : 'mt-2 flex-wrap items-start')}>
+      <div className="flex min-h-7 flex-wrap items-center gap-1">
+        <label className="flex cursor-pointer items-center gap-1">
+          <input type="checkbox" role="switch" className="peer sr-only" checked={value.fishing}
+            onChange={e => change({ fishing: e.target.checked })} />
+          <SwitchTrack checked={value.fishing} compact />
+          {label('fishing')}
+        </label>
+        {value.fishing && <label className="flex items-center gap-1">
+          {label('minimum')}
+          <select className={style} value={value.minimum} onChange={e => change({ minimum: Number(e.target.value) })}>
+            {starOrderPrices.map(price => <option key={price}>{price}</option>)}
+          </select>
+        </label>}
+      </div>
+      <div className="flex flex-wrap items-start gap-1">
+        <label className="flex h-7 cursor-pointer items-center gap-1">
+          <input type="checkbox" role="switch" className="peer sr-only" checked={value.quiet}
+            onChange={e => change({ quiet: e.target.checked })} />
+          <SwitchTrack checked={value.quiet} compact />
+          {label('quiet')}
+        </label>
+        {value.quiet && <div className="flex flex-col gap-1.5">
+          {periods.map((period, index) => {
+            const update = (patch: Partial<QuietPeriod>) =>
+              setPeriods(periods.map((p, i) => i === index ? { ...p, ...patch } : p));
+            return (
+              <div key={index}>
+                <div className="flex items-center gap-1">
+                  <select className={style} value={period.from} aria-label={label('from') + ' ' + (index + 1)}
+                    onChange={e => update({ from: Number(e.target.value) })}>{hours}</select>
+                  <span>–</span>
+                  <select className={style} value={period.until} aria-label={label('until') + ' ' + (index + 1)}
+                    onChange={e => update({ until: Number(e.target.value) })}>{hours}</select>
+                  {periods.length > 1 && (
+                    <button type="button" className={timeButton}
+                      aria-label={label('removePeriod') + ' ' + (index + 1)} data-mp-tooltip={label('removePeriod')}
+                      onClick={() => setPeriods(periods.filter((_, i) => i !== index))}>
+                      <Minus className="size-4" />
+                    </button>
+                  )}
+                  {index === periods.length - 1 && periods.length < maxStarOrderQuietPeriods && (
+                    <button type="button" className={clsx(timeButton, 'border border-border bg-bg-primary text-accent')}
+                      aria-label={label('addPeriod')} data-mp-tooltip={label('addPeriod')}
+                      onClick={() => setPeriods([...periods, { from: period.until, until: period.until }])}>
+                      <Plus className="size-4" />
+                    </button>
+                  )}
+                </div>
+                {period.from === period.until && <div className="mt-1 text-warning">{label('equal')}</div>}
+              </div>
+            );
+          })}
+        </div>}
+      </div>
+    </div>
   );
 }

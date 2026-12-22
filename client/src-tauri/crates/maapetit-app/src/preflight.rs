@@ -49,23 +49,35 @@ pub fn reminders(options: &Value, movement: &Value, tasks: &[Value]) -> Vec<Remi
         }
     }
     for task in tasks {
-        if task["enabled"] != true || task["taskName"] != "__MXU_PRETASK__start_game" {
+        if task["enabled"] != true
+            || !task["taskName"]
+                .as_str()
+                .is_some_and(crate::options::is_start_game_task_name)
+        {
             continue;
         }
         let option = &task["optionValues"]["StartGameProgram"];
         if option["type"] != "input" {
             continue;
         }
-        if let Some(path) = option["values"]["path"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if !maapetit_core::local_file_exists(path.to_owned()).unwrap_or(false) {
-                issues.push(Reminder::LauncherMissing {
-                    path: path.to_owned(),
-                });
-            }
+        let Some(raw) = option["values"]["path"].as_str() else {
+            continue;
+        };
+        let path = raw.trim().trim_matches('"');
+        if path.is_empty() {
+            continue;
+        }
+        // A user-selected launcher can live outside the project. Keep relative paths scoped.
+        let launcher = std::path::Path::new(path);
+        let exists = if launcher.is_absolute() {
+            launcher.is_file()
+        } else {
+            maapetit_core::local_file_exists(path.to_owned()).unwrap_or(false)
+        };
+        if !exists {
+            issues.push(Reminder::LauncherMissing {
+                path: path.to_owned(),
+            });
         }
     }
     issues
@@ -87,10 +99,57 @@ mod tests {
                 duplicates: "D（left、right）".into()
             }]
         );
-        let task = json!({"taskName":"__MXU_PRETASK__start_game","enabled":true,"optionValues":{"StartGameProgram":{"type":"input","values":{"path":"missing-preflight-launcher.exe"}}}});
-        assert!(matches!(
-            reminders(&project["option"], &Value::Null, &[task]).as_slice(),
-            [Reminder::LauncherMissing { .. }]
-        ));
+    }
+
+    fn launcher_reminders(task_name: &str, path: &str) -> Vec<Reminder> {
+        let task = json!({
+            "taskName": task_name,
+            "enabled": true,
+            "optionValues": {"StartGameProgram": {"type": "input", "values": {"path": path}}}
+        });
+        reminders(&Value::Null, &Value::Null, &[task])
+    }
+
+    #[test]
+    fn launcher_outside_project_is_not_missing() {
+        let dir = std::env::temp_dir().join(format!("miHoYo Launcher {}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let launcher = dir.join("launcher.exe");
+        std::fs::write(&launcher, b"").unwrap();
+        let path = launcher.to_str().unwrap();
+        for task_name in ["start_game", "__MXU_PRETASK__start_game"] {
+            let plain = launcher_reminders(task_name, path);
+            let quoted = launcher_reminders(task_name, &format!("  \"{path}\"  "));
+            assert!(plain.is_empty(), "{task_name}: {plain:?}");
+            assert!(quoted.is_empty(), "{task_name}: {quoted:?}");
+        }
+        std::fs::remove_file(&launcher).unwrap();
+        for task_name in ["start_game", "__MXU_PRETASK__start_game"] {
+            let missing = launcher_reminders(task_name, path);
+            let directory = launcher_reminders(task_name, dir.to_str().unwrap());
+            assert_eq!(missing, [Reminder::LauncherMissing { path: path.into() }]);
+            assert!(matches!(
+                directory.as_slice(),
+                [Reminder::LauncherMissing { .. }]
+            ));
+        }
+        std::fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn missing_relative_launcher_still_warns() {
+        for task_name in ["start_game", "__MXU_PRETASK__start_game"] {
+            assert!(matches!(
+                launcher_reminders(task_name, "missing-preflight-launcher.exe").as_slice(),
+                [Reminder::LauncherMissing { .. }]
+            ));
+        }
+    }
+
+    #[test]
+    fn blank_launcher_uses_auto_detection() {
+        for task_name in ["start_game", "__MXU_PRETASK__start_game"] {
+            assert!(launcher_reminders(task_name, "  ").is_empty());
+        }
     }
 }

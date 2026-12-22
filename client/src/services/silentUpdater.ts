@@ -1,10 +1,10 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import i18n from '@/i18n';
-import { useAppStore } from '@/stores/appStore';
+import { flushSaveConfigAsync, useAppStore } from '@/stores/appStore';
 import type { DownloadStatus, InstallStatus, UpdateInfo } from '@/stores/types';
-import { normalizeAutoUpdateInterval } from '@/types/config';
-import { isTauri } from '@/utils/paths';
+import { normalizeAutoUpdateInterval, type UpdateChannel } from '@/types/config';
+import { detectPlatform, isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 import {
   dailyWindowReserved,
@@ -15,6 +15,7 @@ import {
 } from './explorationService';
 import { proxySettingsForUpdateDownload } from './proxyService';
 import {
+  cancelDownload,
   checkAndPrepareDownload,
   clearPendingUpdateInfo,
   downloadUpdate,
@@ -32,10 +33,12 @@ import {
 
 let applying = false;
 let lastBackgroundCheck = Number.NEGATIVE_INFINITY;
+let checkId = 0;
 let downloadId = 0;
+let cancellingDownload: Promise<boolean> | undefined;
 let autoTaskLaunchPending = false;
 
-export const MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES = 30;
+export const MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES = 6 * 60;
 
 export interface UpdateBlockers {
   /** A queued run is about to start; starting now would race the restart. */
@@ -142,9 +145,16 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
       return;
     }
     state.setDownloadSavePath(savePath);
-    const result = await downloadUpdate({ url: info.downloadUrl, savePath, totalSize: info.fileSize,
-      sha256: info.sha256, proxySettings: proxySettingsForUpdateDownload(info.downloadSource, state.proxySettings),
-      onProgress: progress => useAppStore.getState().setDownloadProgress(progress) });
+    const result = await downloadUpdate({
+      url: info.downloadUrl,
+      savePath,
+      totalSize: info.fileSize,
+      sha256: info.sha256,
+      proxySettings: proxySettingsForUpdateDownload(info.downloadSource, state.proxySettings),
+      onProgress: progress => {
+        if (id === downloadId) useAppStore.getState().setDownloadProgress(progress);
+      },
+    });
     if (id !== downloadId || useAppStore.getState().downloadStatus !== 'downloading') {
       return;
     }
@@ -168,7 +178,49 @@ export async function startUpdateDownload(info: UpdateInfo | null = useAppStore.
   }
 }
 
-export async function checkForSilentUpdate(force = false): Promise<void> {
+export function clearMacInstallFailure() {
+  const state = useAppStore.getState();
+  if (state.installStatus === 'failed' && detectPlatform(state.backendOS || undefined) === 'macos') {
+    state.setInstallError(null);
+    state.setInstallStatus('idle');
+  }
+}
+
+export async function installMacUpdate() {
+  const state = useAppStore.getState();
+  if (!state.updateInfo?.hasUpdate || state.updateCheckLoading || state.installStatus === 'installing') return;
+  state.setInstallStatus('installing');
+  state.setInstallError(null);
+  state.setDownloadProgress(null);
+  try {
+    await flushSaveConfigAsync();
+    const progress = new Channel<number>();
+    progress.onmessage = value => {
+      if (useAppStore.getState().installStatus === 'installing') {
+        state.setDownloadProgress({ progress: value, downloadedSize: 0, totalSize: 0, speed: 0 });
+      }
+    };
+    await invoke('install_mac_update', {
+      version: state.updateInfo.versionName, progress,
+      customMirrors: state.mirrorChyanSettings.customMirrors,
+      customMirrorsOnly: state.mirrorChyanSettings.customMirrorsOnly,
+    });
+  } catch (error) {
+    state.setDownloadProgress(null);
+    if (error === 'cancelled') {
+      state.setInstallStatus('idle');
+      return;
+    }
+    state.setInstallError(String(error));
+    state.setInstallStatus('failed');
+  }
+}
+
+export function cancelMacUpdate() {
+  return invoke('cancel_mac_update');
+}
+
+export async function checkForSilentUpdate(force = false, onFailure?: () => void): Promise<void> {
   const state = useAppStore.getState(), project = state.projectInterface;
   if (
     !isTauri()
@@ -186,7 +238,9 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
     return;
   }
   const channel = state.mirrorChyanSettings.channel;
+  const id = ++checkId;
   lastBackgroundCheck = Date.now();
+  clearMacInstallFailure();
   state.setUpdateCheckLoading(true);
   try {
     const result = await checkAndPrepareDownload({
@@ -200,11 +254,15 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
     });
     const current = useAppStore.getState();
     if (
-      !result
+      id !== checkId
       || current.mirrorChyanSettings.channel !== channel
       || ['downloading', 'completed'].includes(current.downloadStatus)
       || applying
     ) {
+      return;
+    }
+    if (!result) {
+      onFailure?.();
       return;
     }
     current.setUpdateInfo(result);
@@ -215,15 +273,91 @@ export async function checkForSilentUpdate(force = false): Promise<void> {
     } else if (result.hasUpdate && result.downloadUrl) {
       await startUpdateDownload(result);
     }
-  } catch { /* background failures are visible in settings, never as an unsolicited popup */ }
-  finally {
-    state.setUpdateCheckLoading(false);
+  } catch {
+    if (id === checkId) onFailure?.();
+  } finally {
+    if (id === checkId) state.setUpdateCheckLoading(false);
   }
 }
 
 /** User-triggered retry or channel switch intentionally bypasses the background cooldown. */
-export function checkForUpdateNow(): Promise<void> {
-  return checkForSilentUpdate(true);
+export function checkForUpdateNow(onFailure?: () => void): Promise<void> {
+  return checkForSilentUpdate(true, onFailure);
+}
+
+/** A restored package has a local path but no reusable download URL. */
+export async function retryUpdateDownload(): Promise<void> {
+  const state = useAppStore.getState();
+  const fallback = state.installStatus === 'failed' && Boolean(state.installFallbackDir);
+  if (
+    !isTauri() || !platformHasInstallableUpdate() || applying || state.updateCheckLoading
+    || (state.downloadStatus !== 'failed' && !fallback)
+    || state.downloadStatus === 'downloading'
+    || ['installing', 'completed'].includes(state.installStatus)
+  ) {
+    return;
+  }
+  // The fallback installer moved the archive to old/. Keep its recovery directory
+  // and error visible until a replacement download actually starts.
+  if (fallback) clearPendingUpdateInfo();
+  state.setDownloadStatus('idle');
+  state.setDownloadSavePath(null);
+  if (state.updateInfo?.downloadUrl) {
+    return startUpdateDownload();
+  }
+  state.setUpdateInfo(null);
+  await checkForUpdateNow(() => toast.error(i18n.t('mirrorChyan.checkFailed')));
+}
+
+// Switching back to the same channel must not revive its first, possibly still pending, check.
+async function restartUpdateCheck(): Promise<void> {
+  const state = useAppStore.getState();
+  const id = ++checkId;
+  ++downloadId;
+  if (state.downloadStatus === 'downloading') {
+    cancellingDownload ??= cancelDownload().catch(() => false).finally(() => {
+      cancellingDownload = undefined;
+    });
+  }
+  state.resetDownloadState();
+  state.setUpdateInfo(null);
+  if (state.installStatus === 'failed') state.setInstallStatus('idle');
+  // Multiple switches can share the same in-flight cancellation. Only the last may restart.
+  if (cancellingDownload) {
+    state.setUpdateCheckLoading(true);
+    await cancellingDownload;
+    if (id !== checkId) return;
+  }
+  state.setUpdateCheckLoading(false);
+  await checkForUpdateNow();
+}
+
+export async function switchUpdateChannel(channel: UpdateChannel): Promise<void> {
+  const state = useAppStore.getState();
+  if (channel === state.mirrorChyanSettings.channel || applying
+    || ['installing', 'completed'].includes(state.installStatus)) {
+    return;
+  }
+  clearPendingUpdateInfo();
+  state.setMirrorChyanChannel(channel);
+  await restartUpdateCheck();
+}
+
+/** Re-read the channel and transfer state after saving the first CDK. */
+export async function retryUpdateWithCdk(): Promise<void> {
+  const { projectInterface, updateInfo, downloadStatus, installStatus } = useAppStore.getState();
+  if (!projectInterface?.mirrorchyan_rid || applying || ['installing', 'completed'].includes(installStatus)) {
+    return;
+  }
+  const usingGitHub = updateInfo?.downloadSource === 'github';
+  const needsUrl = updateInfo?.hasUpdate && !updateInfo.downloadUrl;
+  if (
+    downloadStatus === 'failed'
+    || (downloadStatus === 'downloading' && usingGitHub)
+    || (downloadStatus === 'idle' && (!updateInfo || needsUrl || (updateInfo.hasUpdate && usingGitHub)))
+  ) {
+    await restartUpdateCheck();
+  }
 }
 
 /** Automatically installs and restarts once a downloaded package is ready and no task is active. */
@@ -305,6 +439,7 @@ export async function applyUpdateAndRestart(
     state.setShowUpdateDialog(false);
     state.setInstallFallbackDir(null);
     const info = state.updateInfo;
+    let installedPath: string | undefined;
     const success = await installUpdate({
       zipPath: state.downloadSavePath,
       targetDir: state.basePath,
@@ -312,23 +447,29 @@ export async function applyUpdateAndRestart(
       projectName: state.projectInterface?.name,
       fullPackage: info.fullPackage,
       updateType: info.updateType,
+      onInstalledPath: path => {
+        installedPath = path;
+      },
     });
     if (!success) throw new Error(i18n.t('mirrorChyan.installFailed'));
-    const external = isExecutableInstaller(state.downloadSavePath);
+    const latestState = useAppStore.getState();
+    const effectivePath = installedPath || latestState.downloadSavePath || state.downloadSavePath;
+    const external = isExecutableInstaller(effectivePath);
+    const latestInfo = latestState.updateInfo ?? info;
     saveUpdateCompleteInfo({
-      previousVersion: state.projectInterface?.version || '',
-      newVersion: info.versionName,
-      releaseNote: info.releaseNote,
-      channel: info.channel,
+      previousVersion: (latestState.projectInterface ?? state.projectInterface)?.version || '',
+      newVersion: latestInfo.versionName,
+      releaseNote: latestInfo.releaseNote,
+      channel: latestInfo.channel,
       timestamp: Date.now(),
       requireVersionCheck: external,
     });
     clearPendingUpdateInfo();
-    state.setInstallStatus('completed');
+    latestState.setInstallStatus('completed');
     if (external) {
       toast.info(i18n.t('mirrorChyan.installerOpened'));
-      state.resetDownloadState();
-      state.setInstallStatus('idle');
+      latestState.resetDownloadState();
+      latestState.setInstallStatus('idle');
       // An external installer takes over without restarting us, so the assist comes back.
       if (suspendedAssist) resumeExplorationAfterUpdate();
     } else {
@@ -337,10 +478,11 @@ export async function applyUpdateAndRestart(
     return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    state.setInstallError(message);
-    state.setInstallStatus('failed');
+    const latestState = useAppStore.getState();
+    latestState.setInstallError(message);
+    latestState.setInstallStatus('failed');
     toast.error(message);
-    state.setInstallFallbackDir(error instanceof FallbackUpdateError ? error.fallbackDir : null);
+    latestState.setInstallFallbackDir(error instanceof FallbackUpdateError ? error.fallbackDir : null);
     // The install did not reach the restart, so hand the window back to the assist.
     if (suspendedAssist) resumeExplorationAfterUpdate();
     return false;
@@ -350,17 +492,20 @@ export async function applyUpdateAndRestart(
   }
 }
 
-/** Focus/visibility respect the configured period; reconnect may retry after one minute. */
+/** All background triggers share the same interval, including network recovery. */
 export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: number = MANDATORY_AUTO_UPDATE_INTERVAL_MINUTES,
   target: Window = window, visibility: Document = document, clock = () => Date.now()): () => void {
   let last = Number.NEGATIVE_INFINITY, pending = false, disposed = false;
   const intervalMs = normalizeAutoUpdateInterval(minutes) * 60_000;
+  let timer: number;
   const run = async () => {
-    if (disposed || pending || clock() - last < 60_000) {
+    if (disposed || pending || clock() - last < intervalMs) {
       return;
     }
     pending = true;
     last = clock();
+    target.clearInterval(timer);
+    timer = target.setInterval(run, intervalMs);
     try {
       await check();
     } catch { /* a later wake can retry */ }
@@ -368,26 +513,20 @@ export function scheduleAutoUpdateChecks(check: () => Promise<void>, minutes: nu
       pending = false;
     }
   };
-  const timer = target.setInterval(() => {
-    void run();
-  }, intervalMs);
   const wake = () => {
-    if (visibility.visibilityState !== 'hidden' && clock() - last >= intervalMs) {
+    if (visibility.visibilityState !== 'hidden') {
       void run();
     }
   };
-  const reconnect = () => {
-    void run();
-  };
   target.addEventListener('focus', wake);
-  target.addEventListener('online', reconnect);
+  target.addEventListener('online', run);
   visibility.addEventListener('visibilitychange', wake);
   void run();
   return () => {
     disposed = true;
     target.clearInterval(timer);
     target.removeEventListener('focus', wake);
-    target.removeEventListener('online', reconnect);
+    target.removeEventListener('online', run);
     visibility.removeEventListener('visibilitychange', wake);
   };
 }

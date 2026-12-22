@@ -2,6 +2,35 @@
 
 import type { ActionConfig, OptionValue } from './interface';
 import type { AccentColor, CustomAccent } from '@/themes/types';
+import type { AnnouncementAckRecord } from './announcement';
+
+export const CURRENT_CONSENT_POLICY_VERSION = '1.0';
+
+export interface ConsentTelemetryChoices {
+  diagnostics: boolean;
+  usageTelemetry: boolean;
+  coastalSamples: boolean;
+}
+
+/** 本地持久化的协议确认与遥测授权记录（缺省或版本不匹配时强制禁用全部遥测）。 */
+export interface ConsentRecord {
+  policyVersion: string;
+  confirmedAt: string;
+  typedPledge?: string;
+  telemetry: ConsentTelemetryChoices;
+}
+
+export function hasValidConsentRecord(
+  record: ConsentRecord | undefined | null,
+  expectedPolicyVersion: string = CURRENT_CONSENT_POLICY_VERSION,
+): boolean {
+  return Boolean(
+    record &&
+      record.policyVersion === expectedPolicyVersion &&
+      typeof record.confirmedAt === 'string' &&
+      record.confirmedAt.trim().length > 0,
+  );
+}
 
 export const DEFAULT_MAX_LOGS_PER_INSTANCE = 500;
 
@@ -106,6 +135,33 @@ export interface RecentlyClosedInstance {
 // MirrorChyan 更新频道
 export type UpdateChannel = 'stable' | 'beta';
 
+// The game clock is independent of the Community Market data source.
+export const GAME_SERVERS = ['cn', 'asia', 'us', 'eu', 'cht'] as const;
+export type GameServer = typeof GAME_SERVERS[number];
+
+export function parseGameServer(value: unknown): GameServer | undefined {
+  return GAME_SERVERS.find((server) => server === value);
+}
+
+// 社区市场（聚合站）数据源
+export type AggregatorSource = 'cn' | 'gameta_asia' | 'gameta_us' | 'gameta_eu' | 'gameta_cht';
+
+export const AGGREGATOR_SOURCES: readonly AggregatorSource[] = [
+  'cn',
+  'gameta_asia',
+  'gameta_us',
+  'gameta_eu',
+  'gameta_cht',
+];
+
+export const defaultAggregatorSource: AggregatorSource = 'cn';
+
+export function normalizeAggregatorSource(value: unknown): AggregatorSource {
+  return typeof value === 'string' && AGGREGATOR_SOURCES.includes(value as AggregatorSource)
+    ? (value as AggregatorSource)
+    : defaultAggregatorSource;
+}
+
 // 截图帧率类型
 export type ScreenshotFrameRate = 'unlimited' | '5' | '1' | '0.2' | '0.033';
 
@@ -153,7 +209,19 @@ export type DebugOverlayPosition =
 
 export type DebugOverlayShowMode = 'always' | 'whenRunning';
 
+export const debugModes = ['auto', 'hover', 'summary', 'full'] as const;
+export type DebugMode = typeof debugModes[number];
+export function isDebugMode(value: unknown): value is DebugMode {
+  return debugModes.some(mode => mode === value);
+}
+
 export interface DebugOverlaySettings {
+  placementMode?: FishingOverlayPlacementMode;
+  desktopPosition?: DebugOverlayPosition;
+  desktopCustomX?: number;
+  desktopCustomY?: number;
+  islandMode?: DebugMode;
+  island?: boolean;
   enabled: boolean;
   showMode: DebugOverlayShowMode;
   position: DebugOverlayPosition;
@@ -171,6 +239,10 @@ export interface DebugOverlaySettings {
 }
 
 export const defaultDebugOverlaySettings: DebugOverlaySettings = {
+  island: false,
+  placementMode: 'game',
+  desktopPosition: 'top-center',
+  islandMode: 'full',
   enabled: false,
   showMode: 'always',
   position: 'top-left',
@@ -221,6 +293,15 @@ export function normalizeDebugOverlaySettings(
   return {
     enabled: Boolean(raw?.enabled),
     showMode,
+    placementMode: raw?.placementMode === 'desktop' ? 'desktop' : 'game',
+    desktopPosition: raw?.desktopPosition && VALID_DEBUG_OVERLAY_POSITIONS.includes(raw.desktopPosition)
+      && (raw.desktopPosition !== 'custom' || (Number.isFinite(raw.desktopCustomX) && Number.isFinite(raw.desktopCustomY)))
+      ? raw.desktopPosition : 'top-center',
+    desktopCustomX: Number.isFinite(raw?.desktopCustomX) ? Math.round(raw!.desktopCustomX!) : undefined,
+    desktopCustomY: Number.isFinite(raw?.desktopCustomY) ? Math.round(raw!.desktopCustomY!) : undefined,
+    island: raw?.island === true,
+    islandMode: isDebugMode(raw?.islandMode) ? raw.islandMode
+      : raw?.collapsed ? 'summary' : 'full',
     position: pos,
     customX,
     customY,
@@ -263,9 +344,7 @@ export interface CustomWebhookNotificationConfig {
 }
 
 /**
- * QQ 官方机器人（OpenClaw 扫码绑定的个人机器人）：绑定流程回填 appId / appSecret /
- * userOpenid（扫码用户本人的 openid），任务结束时向该用户私聊主动发送。
- * 仅支持 C2C 私聊；群聊需网关事件发现 group_openid，后续实现。
+ * QQ 官方机器人通过扫码或 BotKey 私聊配对获得同一组 C2C 通知凭据。
  */
 export interface QqBotNotificationConfig {
   id: string;
@@ -276,11 +355,37 @@ export interface QqBotNotificationConfig {
   appId: string;
   /** 机器人 ClientSecret（落盘加密） */
   appSecret: string;
-  /** 扫码绑定用户的 openid，即通知接收人 */
+  /** 与当前机器人对应的私聊接收人 OpenID */
   userOpenid: string;
 }
 
-export type ExternalNotificationConfig = CustomWebhookNotificationConfig | QqBotNotificationConfig;
+/**
+ * Server酱 Max：SendKey 格式为 scx-<uid>-...，专属推送地址由 UID 自动解析，
+ * 不需要也不允许在界面填写自定义 URL。SendKey 落盘加密，摘要仅显示配置状态。
+ */
+export interface ServerChanMaxNotificationConfig {
+  id: string;
+  /** Automatic delivery is enabled when omitted. */
+  enabled?: boolean;
+  type: 'serverChanMax';
+  /** Server酱 Max SendKey（落盘加密） */
+  sendKey: string;
+}
+
+export interface TelegramNotificationConfig {
+  id: string;
+  enabled: boolean;
+  type: 'telegram';
+  botToken: string;
+  chatId: string;
+  messageThreadId: string;
+}
+
+export type ExternalNotificationConfig =
+  | TelegramNotificationConfig
+  | CustomWebhookNotificationConfig
+  | QqBotNotificationConfig
+  | ServerChanMaxNotificationConfig;
 
 // 外部通知投递条件
 export interface ExternalNotificationDeliverySettings {
@@ -288,8 +393,15 @@ export interface ExternalNotificationDeliverySettings {
   sendWhenComplete: boolean; // 运行结束且未记录失败证据时发送
   sendWhenStopped: boolean;
   sendWhenError: boolean; // 有任务失败时发送
+  /** 是否允许通过 QQ/微信 机器人私聊发送只读查询指令；缺省关闭（需主动开启） */
+  botCommands?: boolean;
+  /** 是否允许通过 Bot 私聊远程启动/停止自动流；需同时开启 botCommands，缺省关闭 */
+  botControl?: boolean;
+  /** 旧版指令控制开关键，仅兼容读取 */
+  qqCommands?: boolean;
   /** Include coastal radiant catches in external notifications. Missing legacy values default to true. */
   sendOnRadiantCatch?: boolean;
+  radiantWhale?: boolean;
   detailLevel: 'compact' | 'detailed';
   includeFishingStats: boolean;
 }
@@ -300,18 +412,21 @@ export interface ExternalNotificationSettings {
   configs: ExternalNotificationConfig[];
 }
 
-export const defaultExternalNotificationSettings: ExternalNotificationSettings = {
+export const defaultExternalNotificationSettings = {
   delivery: {
     enable: false,
     sendWhenComplete: true,
     sendWhenStopped: false,
     sendWhenError: true,
     sendOnRadiantCatch: true,
+    radiantWhale: false,
+    botCommands: false,
+    botControl: false,
     detailLevel: 'detailed',
     includeFishingStats: true,
   },
-  configs: [],
-};
+  configs: [] as ExternalNotificationConfig[],
+} satisfies ExternalNotificationSettings;
 
 /** Windows HDR 画面兼容采集模式（仅影响助手内部采集，不修改系统或游戏 HDR）。 */
 export type HdrCaptureMode = 'auto' | 'force' | 'off';
@@ -326,7 +441,13 @@ export type FishingOverlayPosition =
   | 'bottom-center'
   | 'custom';
 
+/** 钓鱼悬浮窗放置区域：跟随游戏画面内 / 独立放置于电脑桌面（不遮挡游戏画面） */
+export type FishingOverlayPlacementMode = 'game' | 'desktop';
+
 /** 钓鱼悬浮窗显示时机 */
+export type IslandScene = 'fish' | 'insect' | 'shore';
+export type IslandSceneMode = 'auto' | IslandScene;
+
 export type FishingOverlayShowMode = 'fishing' | 'always';
 
 /** 钓鱼悬浮窗 UI 样式：原版数据面板 / 灵动岛（极光液态玻璃） */
@@ -336,7 +457,7 @@ export type FishingOverlayUiMode = 'classic' | 'dynamic-island';
 export type FishingIslandTheme = 'dark' | 'light' | 'aurora' | 'system';
 
 /** 灵动岛收缩与唤醒方式 */
-export type FishingIslandCollapseMode = 'auto-dot' | 'hover-only' | 'never';
+export type FishingIslandCollapseMode = 'pinned-header' | 'auto-dot' | 'hover-only' | 'never';
 
 /** 钓鱼数据悬浮窗设置 */
 export interface FishingOverlaySettings {
@@ -344,12 +465,18 @@ export interface FishingOverlaySettings {
   enabled: boolean;
   /** 显示时机：仅钓鱼挂机时显示 / 游戏运行时常驻 */
   showMode: FishingOverlayShowMode;
+  /** 放置区域：跟随游戏画面 / 电脑桌面自由放置（不显示在游戏画面上） */
+  placementMode: FishingOverlayPlacementMode;
   /** 停靠位置预设或自由拖动自定义位置 */
   position: FishingOverlayPosition;
-  /** 自定义位置下相对游戏窗口客户区左上角的逻辑像素 X 偏移 */
+  /** 游戏画面模式下相对游戏窗口客户区左上角的逻辑像素 X 偏移 */
   customX?: number;
-  /** 自定义位置下相对游戏窗口客户区左上角的逻辑像素 Y 偏移 */
+  /** 游戏画面模式下相对游戏窗口客户区左上角的逻辑像素 Y 偏移 */
   customY?: number;
+  /** 电脑桌面模式下自由拖动后的绝对屏幕物理像素 X 坐标（支持多屏） */
+  desktopCustomX?: number;
+  /** 电脑桌面模式下自由拖动后的绝对屏幕物理像素 Y 坐标（支持多屏） */
+  desktopCustomY?: number;
   /** 是否收起为单行紧凑条 */
   collapsed: boolean;
   /** 鼠标穿透锁定：true 全窗穿透（按住 Alt 悬停抬头临时解锁）；false 智能抬头交互 */
@@ -360,6 +487,7 @@ export interface FishingOverlaySettings {
   /** UI 样式：原版保留不变，通过下拉框切换灵动岛 */
   uiMode: FishingOverlayUiMode;
   /** 灵动岛磨砂玻璃主题 */
+  islandScene: IslandSceneMode;
   islandTheme: FishingIslandTheme;
   /** 灵动岛收缩/唤醒方式 */
   islandCollapseMode: FishingIslandCollapseMode;
@@ -374,46 +502,37 @@ export interface FishingOverlaySettings {
 export const defaultFishingOverlaySettings: FishingOverlaySettings = {
   enabled: false,
   showMode: 'fishing',
+  placementMode: 'game',
   position: 'top-center',
   collapsed: false,
   clickThroughLocked: false,
   antiCapture: true,
   opacity: 84,
   uiMode: 'dynamic-island',
+  islandScene: 'auto',
   islandTheme: 'dark',
-  islandCollapseMode: 'never',
+  islandCollapseMode: 'pinned-header',
   islandAutoCollapseSec: 15,
   islandAutoExpandOnFishing: false,
   islandRareCatchToast: true,
 };
 
-/**
- * 主窗口置顶（Pin）设置。
- *
- * 只有「置顶窗口点击穿透」会被持久化（`settings.windowPinClickThrough`）；
- * 置顶本身与透明度属于「临时摆一下」的显示态，跨会话残留会让用户下次启动时
- * 面对一个自己没印象的置顶/半透明窗口，因此只作为运行期状态使用。
- */
+/** 置顶仅在当前会话生效，点击穿透与手动不透明度是本机偏好。 */
 export interface WindowPinSettings {
-  /** 是否让主窗口常驻最前（浮在窗口化/无边框全屏的游戏之上） */
   enabled: boolean;
-  /** 置顶态整窗不透明度百分比（40-100，100 表示不透明） */
-  opacity: number;
-  /** 置顶时整窗点击穿透（持久化偏好，默认开启）；按住 Alt 临时恢复交互 */
   clickThrough: boolean;
-  /** 透明度是否被用户手动调过（仅本次会话有效，用于「首次自动套用 80%」） */
-  opacityCustomized: boolean;
+  /** 用户手动设置的百分比（40–100）。未设置时跟随穿透开关。 */
+  opacity?: number;
 }
 
 export const defaultWindowPinSettings: WindowPinSettings = {
   enabled: false,
-  opacity: 100,
-  clickThrough: true,
-  opacityCustomized: false,
+  clickThrough: false,
 };
 
-/** 开启点击穿透后自动套用的默认不透明度（用户未手动调整过时使用） */
-export const DEFAULT_PIN_CLICK_THROUGH_OPACITY = 80;
+export function pinnedOpacity({ opacity, clickThrough }: WindowPinSettings): number {
+  return opacity ?? (clickThrough ? 80 : 100);
+}
 
 // 应用设置
 export interface AppSettings {
@@ -425,6 +544,8 @@ export interface AppSettings {
   language: 'system' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' | 'ko-KR' | 'vi-VN';
   backgroundImage?: string; // 背景图片路径
   backgroundOpacity?: number; // 背景图片不透明度 (0-100)
+  winterSnowEnabled?: boolean;
+  backgroundBlur?: number;
   /** 删除等危险操作是否需要二次确认 */
   confirmBeforeDelete?: boolean;
   /** 是否按游戏 UID 分账号隔离钓鱼与收获统计（默认 true；关闭后统一写入默认记录） */
@@ -455,6 +576,10 @@ export interface AppSettings {
   devMode?: boolean; // 开发模式：显示开发者任务并允许 F5 刷新 UI
   onboardingCompleted?: boolean; // 新用户引导是否已完成
   setupVersion?: number; // 已完成的首次设置和使用须知版本
+  /** 协议阅读确认与分项遥测授权记录（缺省或版本不匹配时强制禁用遥测并触发确认） */
+  consentRecord?: ConsentRecord;
+  /** 本地已确认公告记录（按公告 ID 索引，支持按内容版本/应用版本控制重复展示） */
+  acknowledgedAnnouncements?: Record<string, AnnouncementAckRecord>;
   preflightAcks?: string[]; // 运行前检查中选择不再提示的项目
   externalNotification?: ExternalNotificationSettings; // 外部通知设置（多渠道 + 投递条件）
   hotkeys?: HotkeySettings; // 快捷键设置
@@ -476,10 +601,15 @@ export interface AppSettings {
   hdrBrightness?: number;
   /** 钓鱼数据悬浮窗设置（屏幕半透明 HUD） */
   fishingOverlay?: FishingOverlaySettings;
-  /** 置顶窗口是否点击穿透（本功能唯一持久化的字段，默认开启） */
+  /** 记住用户对点击穿透的选择，默认关闭 */
   windowPinClickThrough?: boolean;
+  /** 仅记录手动选择的不透明度，不保存自动值。 */
+  windowPinOpacity?: number;
   /** 独立调试信息悬浮窗配置（默认关闭） */
   debugOverlay?: DebugOverlaySettings;
+  /** 社区市场（聚合站）数据源，默认 cn（中国服） */
+  aggregatorSource?: AggregatorSource;
+  gameServer?: GameServer;
 }
 
 // MXU 配置文件完整结构
@@ -569,6 +699,7 @@ export const defaultConfig: MxuConfig = {
     lastCacheCleanupAt: 0,
     windowSize: defaultWindowSize,
     mirrorChyan: defaultMirrorChyanSettings,
+    aggregatorSource: defaultAggregatorSource,
   },
 };
 

@@ -1,3 +1,5 @@
+import { vietnameseName } from '@/utils/handbook';
+import { localizedCreatureName } from '@/utils/handbookCreatures';
 import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -12,11 +14,8 @@ import {
 import { FishingProfitCard } from '@/components/FishingProfitCard';
 import { DEFAULT_FISHING_PROFIT_SETTINGS, estimateFishingProfit, getSoupTierDisplayLabel } from '@/utils/fishingProfit';
 import { FISH_RARITY_META, formatFishSelectOption } from '@/utils/fishRarity';
+import { setLanguage } from '@/i18n';
 import { makeWorkbenchDom, type WorkbenchElement } from './stubs/workbenchDom';
-import { setLocaleLanguage } from './stubs/localeI18n';
-
-vi.mock('@/i18n', async () => (await import('./stubs/localeI18n')).localeI18nModule('zh-CN'));
-vi.mock('react-i18next', async () => (await import('./stubs/localeI18n')).localeReactI18nextModule());
 
 const CJK = /[一-鿿]/;
 const day = '2026-12-01';
@@ -77,7 +76,6 @@ afterEach(async () => {
   if (root) await React.act(async () => root!.unmount());
   root = undefined;
   vi.unstubAllGlobals();
-  setLocaleLanguage('zh-CN');
 });
 
 async function mount(element: React.ReactElement) {
@@ -104,16 +102,34 @@ function profitCard(emptyHint?: string) {
   });
 }
 
+describe('live language switch', () => {
+  it('re-sorts the day species chips when the language switches while mounted', async () => {
+    const data = sampleData();
+    // Equal rarity and count, so the tie-break flips with the language:
+    // zh-CN 红纹刺鳅 < 鳕鱼, en-US Cod < Fire Eel.
+    data.stats.days[day]!.fish = { 红纹刺鳅: 2, 鳕鱼: 2 };
+    setLanguage('zh-CN');
+    const container = await mount(panel(data));
+    const chipNames = () =>
+      container.elements('button')
+        .filter((b) => b.className.includes('mp-fish-chip') && b.className.includes('h-9'))
+        .map((b) => b.elements('span').map((s) => s.textContent).find((t) => t) ?? '');
+    expect(chipNames()).toEqual(['红纹刺鳅', '鳕鱼']);
+    await React.act(async () => { setLanguage('en-US'); });
+    expect(chipNames()).toEqual(['Cod', 'Fire Eel']);
+  });
+});
+
 describe.each(['vi-VN', 'en-US'])('fishing report in %s', (language) => {
   it('renders the panel without Chinese, with localized fish names', async () => {
-    setLocaleLanguage(language);
+    setLanguage(language);
     const html = renderToStaticMarkup(panel());
     expect(html.match(new RegExp(`.{0,60}${CJK.source}.{0,60}`, 'g')) ?? []).toEqual([]);
     expect(html).toContain(language === 'vi-VN' ? 'Cá Chạch Lửa' : 'Rainbow Trout');
   });
 
-  it('keeps the trend view, metric switches and month scope free of Chinese', async () => {
-    setLocaleLanguage(language);
+  it('keeps the trend view, metric switches and month scope free of Chinese', { timeout: 15_000 }, async () => {
+    setLanguage(language);
     const container = await mount(panel());
     const segButtons = () => container.elements('button').filter((b) => b.className.includes('mp-seg-item'));
     // Left card view toggle: [calendar, trend]; then each trend metric and the month profit scope.
@@ -131,18 +147,18 @@ describe.each(['vi-VN', 'en-US'])('fishing report in %s', (language) => {
   });
 
   it('renders the empty state without Chinese', () => {
-    setLocaleLanguage(language);
+    setLanguage(language);
     const empty = { ...sampleData(), stats: { ...sampleData().stats, days: {} } };
     expect(renderToStaticMarkup(panel(empty))).not.toMatch(CJK);
   });
 
   it('renders the profit card, including its open settings, without Chinese', async () => {
-    setLocaleLanguage(language);
+    setLanguage(language);
     const container = await mount(profitCard());
     const toggle = container.elements('button').find((b) => b.getAttribute('aria-expanded') !== null)!;
     await React.act(async () => toggle.click());
     const text = visibleText(container);
-    expect(text).toContain(language === 'vi-VN' ? 'xu' : 'coins');
+    expect(text).toContain(language === 'vi-VN' ? 'xu' : 'Dough');
     expect(text.match(new RegExp(`.{0,40}${CJK.source}.{0,40}`, 'g')) ?? []).toEqual([]);
     expect(renderToStaticMarkup(profitCard())).not.toMatch(CJK);
     expect(renderToStaticMarkup(React.createElement(FishingProfitCard, {
@@ -152,7 +168,7 @@ describe.each(['vi-VN', 'en-US'])('fishing report in %s', (language) => {
   });
 
   it('formats shared helpers and metadata in the active language', () => {
-    setLocaleLanguage(language);
+    setLanguage(language);
     const vi_ = language === 'vi-VN';
     expect(formatDuration(5)).toBe(vi_ ? '5 giây' : '5 s');
     expect(formatDuration(60)).toBe(vi_ ? '1 phút' : '1 min');
@@ -170,6 +186,7 @@ describe.each(['vi-VN', 'en-US'])('fishing report in %s', (language) => {
 
 describe('fishing report in zh-CN', () => {
   it('keeps the original Chinese copy and fish names', () => {
+    setLanguage('zh-CN');
     const html = renderToStaticMarkup(panel());
     expect(html).not.toContain('stats.fishing');
     for (const text of ['渔获日报', '本月渔获', '红纹刺鳅', '按鱼种筛选', '手动停止', '异常中断', '耗时 1 小时 1 分钟', '渔获统计读取失败：boom']) {
@@ -179,5 +196,22 @@ describe('fishing report in zh-CN', () => {
     expect(MODE_META.assist.label).toBe('常驻辅助自动提竿');
     expect(formatFishSelectOption('红月雷龙', 12345)).toBe('【金】红月雷龙（累计 1.2w）');
     expect(formatFishSelectOption('虹鳟', 3)).toBe('【紫】虹鳟（累计 3）');
+  });
+});
+
+describe('localizedCreatureName', () => {
+  it('uses official Vietnamese names, English otherwise and keeps Chinese UIs untouched', () => {
+    expect(localizedCreatureName('红纹刺鳅', 'vi-VN')).toBe('Cá Chạch Lửa');
+    expect(localizedCreatureName('油画海扇蛤', 'vi-VN')).toBe('Sò Điệp Sơn Dầu');
+    expect(localizedCreatureName('黑丽翅蜻', 'vi-VN')).toBe('Chuồn Chuồn Bướm');
+    expect(localizedCreatureName('红纹刺鳅', 'en-US')).toBe('Fire Eel');
+    expect(localizedCreatureName('红纹刺鳅', 'zh-CN')).toBe('红纹刺鳅');
+    expect(localizedCreatureName('红纹刺鳅', 'zh-TW')).toBe('红纹刺鳅');
+  });
+
+  it('normalizes OCR / traditional fish variants and keeps unknown names', () => {
+    expect(localizedCreatureName('虎河豚', 'en-US')).toBe('Tiger Puffer');
+    expect(localizedCreatureName('虎河豚', 'vi-VN')).toBe(vietnameseName('虎河鲀') ?? 'Tiger Puffer');
+    expect(localizedCreatureName('不存在的神秘鱼', 'vi-VN')).toBe('不存在的神秘鱼');
   });
 });

@@ -19,22 +19,22 @@
 | [通知](#通知) | `radiantCatchEventService` | 结果由宿主发送。测试与 QQ 绑定有单独接口。 |
 | [存储与日志](#存储与日志) | `maaService` | 浏览器导出可见日志。完整诊断 ZIP 和 WebView 运行时清理留在本机。 |
 | [更新](#更新) | `proxyService`、`silentUpdater`、`updateService` | Web 可查询官方版本、替换代理和安装符合平台与摘要要求的便携包。补丁、下载位置和解压参数由宿主控制。 |
-| [桌面集成](#桌面集成) | `telemetryService` | 悬浮窗、托盘、系统自启、全局快捷键注册、提权、可执行文件设置和遥测授权在本机操作。 |
+| [桌面集成](#桌面集成) | `system` | 悬浮窗、托盘、系统自启、全局快捷键注册、提权、可执行文件设置在本机操作。 |
 | [路线编辑器](#路线编辑器) | `routeDocument`、`routeStudioService` | 本地文件编辑接口。当前主界面没有挂载路线编辑页。 |
 
 ## 配置、事件与任务
 
 - `read_config` 和 `GET /config` 返回 `{revision, config}`。提交带上读到的版本以及可选的 `change`。普通保存返回本次提交的 `revision`、`lockedSecrets` 和 `storeError`。客户端用同一份回执更新版本和锁定状态。凭据恢复后需要重新读取完整配置时，只有本地没有更新编辑并且成功应用快照，才能采用读到的版本。HTTP 的 409、422、500 分别对应 `CommitError` 的 conflict、invalid、persistence。冲突后提示用户并重新拉取，禁止把旧内容套上新版本重试。
-- 配对码单次有效。配对会话与本地操作员处于同一信任级别。任务使用宿主进程的系统权限执行，包括以管理员身份运行的宿主。只允许受信任的设备配对。桌面专用功能仍依赖本地接口，配置快照继续隐藏凭据。两种进程在恢复配置前都取得数据目录写锁。
+- 配对码两分钟内单次有效，输错五次后作废。配对会话最多持续八小时。远程访问需要本机 HTTPS 反向代理，敏感设置只允许在宿主本机修改。任务使用宿主进程的系统权限执行，包括以管理员身份运行的宿主。只允许受信任的设备配对。桌面专用功能仍依赖本地接口，配置快照继续隐藏凭据。两种进程在恢复配置前都取得数据目录写锁。
 - 配置、实例、Agent、统计和兑换码事件通过 `EventBus` 分发。WebSocket 只发送增量信号。断线或消息积压后重新连接并重读配置、实例和日志。代理与通知密钥不通过快照返回。
 - 手动启动可以在客户端进行交互式设备选择和运行前确认。定时与自启动由 Rust 根据项目声明和已保存的实例解析。宿主保留任务组、原生任务 ID 和停止标志，结算后将最近 200 条记录原子写入 `config/runs.json`。主动停止与执行失败使用不同的通知条件。已提交的任务在网页关闭后继续运行。
 - 手动启动先调用 `tasks/begin`，宿主返回本轮 `run_id`。准备期间 `connect` 和 `DELETE resource` 通过查询参数传入 `run_id`，`resource/load` 在请求体中传入。空闲时允许独立连接和切换资源。旧连接完成时不能替换当前控制器。
 - Win32 和 Gamescope 的项目任务在保存配置后调用 `POST /maa/instances/:id/prepare`，传入 `{kind:"saved", run, revision, selected}`。其中 `selected` 是选中任务的 ID 数组。宿主检查权限和锁屏状态，执行已登记的前置操作，等待设备就绪并连接。桌面端使用 `maa_prepare_saved`。
-- 识别画面比例并保存后，`tasks/start` 携带 `saved_revision`。宿主按该版本重新生成任务参数，核对选中 ID、顺序和入口。未指定版本的自定义任务仍使用原提交格式。
-- 指定 `saved_revision` 时，省略 `agent_configs` 或传入 `null` 会使用项目声明的 Agent，与定时执行一致。显式传入的 Agent 必须匹配项目声明。空数组表示不启动 Agent，依赖自定义动作的任务需要相应的 Agent。
+- 识别画面比例并保存后，`tasks/start` 携带 `saved_revision`。宿主按该版本重新生成任务参数，核对选中 ID、顺序和入口。Web 端仅传入 `selected` 中的已保存任务 ID、配置版本和可选的 `run_id`，图鉴同步使用单独校验的 `source_id`、`album` 和 `run_id`。未指定版本的自定义任务仅限桌面端。
+- 桌面端指定 `saved_revision` 时，省略 `agent_configs` 或传入 `null` 会使用项目声明的 Agent，与定时执行一致。显式传入的 Agent 必须匹配项目声明。空数组表示不启动 Agent，依赖自定义动作的任务需要相应的 Agent。
 - 运行计时使用 `active_run.startedAt`（Unix 毫秒）。运行历史以 `outcome` 判断整轮结果。主动停止时，配合退出的底层任务也可能返回 `Succeeded`。
 - Web 发起会话每 20 秒调用 `tasks/renew`，请求体为 `{run_id}`。准备期间撤销会话、会话到期或 90 秒未续期，宿主取消准备。`tasks/start` 提交后由宿主接管。
-- `tasks/run` 用 `{run_id, tasks}` 追加任务，追加的原生任务 ID 纳入本轮记录和通知。`tasks/stop` 用 `{run_id}` 停止指定轮次。准备阶段的清理请求另带 `reason`（`preparationFailed` 或 `preparationCancelled`），仅在宿主尚未接收任务时生效。原生自停动作由宿主核对触发任务的 ID，桌面端结算后退出，daemon 继续服务。
+- Web 端 `tasks/run` 用 `{run_id, saved_revision, selected_task_id}` 追加任务，追加的原生任务 ID 纳入本轮记录和通知。`tasks/stop` 用 `{run_id}` 停止指定轮次。准备阶段的清理请求另带 `reason`（`preparationFailed` 或 `preparationCancelled`），仅在宿主尚未接收任务时生效。原生自停动作由宿主核对触发任务的 ID，桌面端结算后退出，daemon 继续服务。
 - 现有 IPC 包含桌面专属的窗口、文件与进程参数。直接批量生成它们的 HTTP 映射会扩大浏览器权限。协议类型生成应以 Rust 的可序列化业务类型为输入，先覆盖配置变更、提交错误和事件，再考虑其余接口。当前保留手写适配，配置以外部分旧命令仍各自返回字符串错误。修改公开字段时需要同时验证两端。
 
 ## 调用清单
@@ -51,13 +51,17 @@
 
 ### 项目与媒体
 
-- IPC　`read_local_file`、`read_local_file_base64`、`get_exe_dir`、`get_data_dir`、`get_cwd`、`get_arch`、`get_os`、`get_system_info`
+- IPC　`read_local_file`、`read_local_file_base64`、`get_exe_dir`、`get_data_dir`、`get_cwd`、`get_arch`、`get_os`、`get_system_info`、`directml_adapters`
 - HTTP　`GET /interface`、`GET /assets/project`
 
 ### 配置与迁移
 
 - IPC　`config_backups`、`config_backup`、`config_export`、`config_import`、`read_config`、`save_config`、`take_config_recovery_notice`
 - HTTP　`GET /config/backups`、`POST /config/backups`、`POST /config/export`、`GET /config`、`PUT /config`、`POST /config`
+
+`read_config` 和 `GET /config` 用 `null` 占位，隐藏当前版本不认识的通知渠道。无 ID 的旧渠道用 `legacyChannelIndex` 指向读取时的原始位置。保存成功后，若可见渠道在磁盘上没有从零连续排列，`save_config` 和 `PUT /config` 的回执会带 `notificationChannelSlots`。数组按可见渠道顺序给出从零起算的实际下标。字段缺省时沿用提交顺序。
+
+客户端只按本次确认的快照更新旧渠道标识，后续编辑照常排队。宿主从同一配置修订恢复未知渠道和未知通知选项。已知开关的修改独立生效，包括关闭自动发送、Bot 查询和远程控制。
 
 ### 外观
 
@@ -77,7 +81,7 @@
 ### 设备与运行环境
 
 - IPC　`maa_init`、`maa_set_resource_dir`、`maa_get_version`、`maa_check_version`、`maa_find_adb_devices`、`maa_find_win32_windows`、`maa_diagnose_win32_windows`、`maa_find_wlroots_sockets`、`maa_find_gamescope_instances`、`is_elevated`、`is_workstation_locked`、`retry_load_maa_library`、`check_vcredist_missing`、`get_maa_library_failure`
-- HTTP　`GET /maa/initialized`、`GET /maa/devices`、`GET /maa/windows`、`GET /maa/wlroots-sockets`、`GET /maa/gamescope-instances`、`GET /system/locked`、`GET /system/is-elevated`
+- HTTP　`GET /maa/initialized`、`GET /maa/devices`、`GET /maa/windows`、`GET /maa/wlroots-sockets`、`GET /maa/gamescope-instances`、`GET /system/directml-adapters`、`GET /system/locked`、`GET /system/is-elevated`
 
 ### 实例与资源
 
@@ -96,13 +100,17 @@
 
 ### 任务与历史
 
+- 桌面启动时，主窗口可通过 `claim_desktop_startup` 一次性领取含内置任务的队列。返回值只包含目标自动流 ID 和已选任务的 ID、名称，不包含动作参数。预检失败或取消时，主窗口用 `cancel_desktop_startup({ instanceId })` 结束待处理的请求。
+- `maa_begin_manual` 的可选参数 `desktopStartup: true` 仅用于上述队列。宿主复核保存配置后接管本次启动，后续取消交接不再生效。指定 `--quit-after-run` 时，提前失败或取消也会退出；若已取得运行预约，则等宿主记录结果后再退出。普通手动启动和 HTTP 接口不受影响。
 - IPC　`maa_begin_manual`、`maa_prepare_saved`、`maa_run_task`、`maa_get_task_status`、`maa_stop_task`、`maa_override_pipeline`、`maa_is_running`、`maa_start_tasks`、`run_history`
 - HTTP　`GET /runs`、`POST /maa/instances/:id/tasks/begin`、`POST /maa/instances/:id/tasks/renew`、`POST /maa/instances/:id/tasks/run`、`POST /maa/instances/:id/tasks/start`、`POST /maa/instances/:id/tasks/stop`、`POST /maa/instances/:id/tasks/:task_id/pipeline`
 
 ### 通知
 
+桌面主窗口通过 `notification_delivery_history` 读取历史，已授权 Web 使用 `GET /notifications/history`。两者读取同一份进程内快照，含 `automatic` 和 `tests`。渠道回执使用脱敏 ID，每笔最多列出 64 个渠道，另以 `omittedChannels` 标明省略数量。查询不发起投递，宿主重启后历史清空。
+
 - IPC　`send_external_notifications`、`send_external_notifications_v2`、`test_external_notification`、`test_external_notification_v2`、`qq_bind_start`、`qq_bind_poll`
-- HTTP　`POST /notifications/test`、`POST /notifications/qq/start`、`POST /notifications/qq/poll`
+- HTTP　`GET /notifications/history`、`POST /notifications/test`、`POST /notifications/qq/start`、`POST /notifications/qq/poll`
 
 ### 完整性校验
 
@@ -119,12 +127,12 @@
 
 ### 更新
 
-- IPC　`check_mirrorchyan_update`、`begin_update_install`、`end_update_install`、`extract_zip`、`check_changes_json`、`apply_incremental_update`、`apply_project_patch`、`apply_full_update`、`cleanup_extract_dir`、`fallback_update`、`move_file_to_old`、`cleanup_update_artifacts`、`get_github_release_by_version`、`get_github_releases`、`download_file`、`cancel_download`
+- IPC　`check_mirrorchyan_update`、`install_mac_update`、`cancel_mac_update`、`begin_update_install`、`end_update_install`、`extract_zip`、`check_changes_json`、`apply_incremental_update`、`apply_project_patch`、`apply_full_update`、`cleanup_extract_dir`、`fallback_update`、`move_file_to_old`、`cleanup_update_artifacts`、`get_github_release_by_version`、`get_github_releases`、`download_file`、`cancel_download`
 - HTTP　`GET /updates`、`POST /updates/proxy`、`POST /updates/install`
 
 ### 桌面集成
 
-- IPC　`sync_fishing_overlay`、`get_fishing_overlay_config`、`fishing_overlay_set_size`、`fishing_overlay_begin_drag`、`fishing_overlay_finish_drag`、`fishing_overlay_focus_game`、`sync_debug_overlay`、`set_debug_overlay_size`、`debug_overlay_drag_start`、`debug_overlay_drag_end`、`get_debug_overlay_options`、`get_debug_overlay_snapshot`、`push_debug_overlay_ui_log`、`clear_debug_overlay_logs`、`check_exe_path`、`set_executable`、`set_mouse_hotkeys`、`is_autostart`、`get_start_instance`、`has_quit_after_run_flag`、`restart_app`、`restart_as_admin`、`autostart_enable`、`autostart_disable`、`autostart_is_enabled`、`get_webview2_dir`、`set_minimize_to_tray`、`update_tray_icon`、`update_tray_tooltip`、`update_tray_menu`、`telemetry_init`、`telemetry_set_enabled`
+- IPC　`sync_fishing_overlay`、`get_fishing_overlay_config`、`fishing_overlay_set_size`、`fishing_overlay_begin_drag`、`fishing_overlay_finish_drag`、`fishing_overlay_focus_game`、`sync_debug_overlay`、`set_debug_overlay_size`、`debug_overlay_drag_start`、`debug_overlay_drag_end`、`get_debug_overlay_options`、`get_debug_overlay_snapshot`、`push_debug_overlay_ui_log`、`clear_debug_overlay_logs`、`check_exe_path`、`set_executable`、`set_mouse_hotkeys`、`is_autostart`、`get_start_instance`、`has_quit_after_run_flag`、`restart_app`、`restart_as_admin`、`autostart_enable`、`autostart_disable`、`autostart_is_enabled`、`get_webview2_dir`、`set_minimize_to_tray`、`update_tray_icon`、`update_tray_tooltip`、`update_tray_menu`
 - HTTP　—
 
 ### 路线编辑器

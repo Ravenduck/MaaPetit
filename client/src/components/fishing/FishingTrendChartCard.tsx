@@ -2,7 +2,9 @@ import { useId, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { BarChart3, Clock3, TrendingUp } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { uiLanguage } from '@/i18n';
 import {
+  buildSmoothChartPath,
   computeNiceAxisMax,
   formatAxisTick,
   type FishingChartMetric,
@@ -33,19 +35,6 @@ const PAD_B = 26;
 const PLOT_W = CHART_W - PAD_L - PAD_R;
 const PLOT_H = CHART_H - PAD_T - PAD_B;
 
-function buildSmoothPath(coords: { x: number; y: number }[]): string {
-  if (coords.length === 0) return '';
-  if (coords.length === 1) return `M ${coords[0].x} ${coords[0].y}`;
-  let d = `M ${coords[0].x.toFixed(1)} ${coords[0].y.toFixed(1)}`;
-  for (let i = 0; i < coords.length - 1; i += 1) {
-    const p0 = coords[i];
-    const p1 = coords[i + 1];
-    const midX = ((p0.x + p1.x) / 2).toFixed(1);
-    d += ` C ${midX} ${p0.y.toFixed(1)}, ${midX} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
-  }
-  return d;
-}
-
 /**
  * Interactive Bar & Line SVG chart for fishing trends and hourly efficiency.
  * Supports smooth hover tooltips without external heavy chart libraries.
@@ -62,7 +51,7 @@ export function FishingTrendChart({
   onHourlyMetricChange,
 }: FishingTrendChartProps) {
   const { t, i18n } = useTranslation();
-  const lang = i18n.language || 'zh-CN';
+  const lang = uiLanguage(i18n.language);
   const num = (val: number) => val.toLocaleString(lang);
   const TPanel = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.panel.${key}`, vars);
   const TDash = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.dashboard.chart.${key}`, vars);
@@ -149,7 +138,7 @@ export function FishingTrendChart({
     });
   }, [maxValue, series]);
 
-  const linePath = useMemo(() => buildSmoothPath(coords), [coords]);
+  const linePath = useMemo(() => buildSmoothChartPath(coords), [coords]);
   const areaPath = useMemo(() => {
     if (!coords.length) return '';
     const baseline = PAD_T + PLOT_H;
@@ -242,7 +231,7 @@ export function FishingTrendChart({
             type="button"
             aria-pressed={chartStyle === 'bar'}
             onClick={() => setChartStyle('bar')}
-            title={TDash('styleBar')}
+            data-mp-tooltip={TDash('styleBar')}
             className={clsx('mp-seg-item inline-flex items-center gap-1', chartStyle === 'bar' && 'active')}
           >
             <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -252,7 +241,7 @@ export function FishingTrendChart({
             type="button"
             aria-pressed={chartStyle === 'line'}
             onClick={() => setChartStyle('line')}
-            title={TDash('styleLine')}
+            data-mp-tooltip={TDash('styleLine')}
             className={clsx('mp-seg-item inline-flex items-center gap-1', chartStyle === 'line' && 'active')}
           >
             <TrendingUp className="h-3.5 w-3.5" aria-hidden="true" />
@@ -334,7 +323,7 @@ export function FishingTrendChart({
                   x={PAD_L - 6}
                   y={y + 3.5}
                   textAnchor="end"
-                  className="fill-text-muted text-[10px] tabular-nums"
+                  className="fill-text-muted text-micro tabular-nums"
                 >
                   {tickLabel}
                 </text>
@@ -449,7 +438,7 @@ export function FishingTrendChart({
                 y={CHART_H - 6}
                 textAnchor="middle"
                 className={clsx(
-                  'text-[10px] tabular-nums',
+                  'text-micro tabular-nums',
                   mode === 'trend' && pt.key === selectedDay
                     ? 'fill-accent font-semibold'
                     : 'fill-text-muted',
@@ -476,9 +465,8 @@ export function FishingTrendChart({
                 onClick={() => {
                   if (mode === 'trend' && onSelectDay) onSelectDay(pt.key);
                 }}
-              >
-                <title>{TPanel('trend.barTitle', { day: pt.label, value: num(pt.value) })}</title>
-              </rect>
+                aria-label={TPanel('trend.barTitle', { day: pt.label, value: num(pt.value) })}
+              />
             );
           })}
         </svg>

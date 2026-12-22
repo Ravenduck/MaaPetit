@@ -1,9 +1,9 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveDevProjectFile } from '../devProjectFiles';
 import { formatDuration } from '../src/components/FishingReportPanel';
 import { computeAnchoredPopoverStyle } from '../src/components/shell/popoverPosition';
@@ -13,10 +13,7 @@ import { starMaps } from '../src/utils/handbookStarsea';
 import { applyTheme } from '../src/themes';
 import { InstallConfirmModal } from '../src/components/InstallConfirmModal';
 import { useAppStore } from '../src/stores/appStore';
-
-// formatDuration reads the global i18n; back it with the real zh-CN locale so the Chinese units resolve.
-vi.mock('@/i18n', async () => (await import('./stubs/localeI18n')).localeI18nModule('zh-CN'));
-vi.mock('react-i18next', async () => (await import('./stubs/localeI18n')).localeReactI18nextModule());
+import { setLanguage } from '@/i18n';
 
 describe('devProjectFiles path whitelist & security boundaries', () => {
   let tmpRoot = '';
@@ -40,8 +37,6 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
     writeFileSync(path.join(tmpRoot, 'docs', 'script.ts'), 'export {}');
     writeFileSync(path.join(tmpRoot, 'secret', 'config.json'), '{"token":"fixture"}');
     writeFileSync(path.join(outsideRoot, 'outside.json'), '{"outside":true}');
-    symlinkSync(path.join(tmpRoot, 'secret', 'config.json'), path.join(tmpRoot, 'tasks', 'link-secret.json'));
-    symlinkSync(path.join(outsideRoot, 'outside.json'), path.join(tmpRoot, 'tasks', 'link-outside.json'));
   });
 
   afterAll(() => {
@@ -70,8 +65,23 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
     expect(await resolveDevProjectFile(tmpRoot, '/interface.json.bak')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/tasks/%2e%2e/secret/config.json')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/tasks/../secret/config.json')).toBeNull();
-    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-secret.json')).toBeNull();
-    expect(await resolveDevProjectFile(tmpRoot, '/tasks/link-outside.json')).toBeNull();
+    for (const [name, target] of [
+      ['link-secret', path.join(tmpRoot, 'secret', 'config.json')],
+      ['link-outside', path.join(outsideRoot, 'outside.json')],
+    ]) {
+      let link = `${name}.json`;
+      try {
+        symlinkSync(target, path.join(tmpRoot, 'tasks', link));
+      } catch (error) {
+        // Windows without Developer Mode may allow directory junctions but not file symlinks.
+        if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+        symlinkSync(path.dirname(target), path.join(tmpRoot, 'tasks', name), 'junction');
+        link = `${name}/${path.basename(target)}`;
+      }
+      // A missing or broken link would also return null.
+      expect(realpathSync(path.join(tmpRoot, 'tasks', link))).toBe(realpathSync(target));
+      expect(await resolveDevProjectFile(tmpRoot, `/tasks/${link}`)).toBeNull();
+    }
     expect(await resolveDevProjectFile(tmpRoot, '/secret/config.json')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/docs/script.ts')).toBeNull();
     expect(await resolveDevProjectFile(tmpRoot, '/%E0%A4%A')).toBeNull();
@@ -79,6 +89,8 @@ describe('devProjectFiles path whitelist & security boundaries', () => {
 });
 
 describe('formatDuration & anchored popover positioning', () => {
+  beforeEach(() => setLanguage('zh-CN'));
+
   it('formats hour boundaries cleanly without 60 分钟 or 1 小时 1 分钟 on exact hours', () => {
     expect(formatDuration(0)).toBe('0 秒');
     expect(formatDuration(59)).toBe('59 秒');
@@ -192,8 +204,8 @@ describe('Theme color-scheme, CSS contract & InstallConfirmModal', () => {
       expect(modalSrc).not.toContain('mp-welcome-prose');
       expect(modalSrc).toContain('data-mp-blocking-modal="true"');
       expect(appSrc).toContain("showInstallConfirmModal || installStatus === 'installing'");
-      expect(workspaceSrc).toContain("preset.exportShareHint");
-      expect(workspaceSrc).toContain("preset.exportShareFooter");
+      expect(workspaceSrc).toContain('preset.exportShareHint');
+      expect(workspaceSrc).toContain('preset.exportShareFooter');
       expect(workspaceSrc).not.toContain("t('preset.exportHint')");
       expect(workspaceSrc).toContain('projectInterface?.option');
       expect(InstallConfirmModal).toBeTypeOf('function');

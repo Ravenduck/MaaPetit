@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { detectPlatform } from '@/utils/paths';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, RefreshCw, Settings, X } from 'lucide-react';
 import { useAppStore } from '@/stores/appStore';
 import { useShallow } from 'zustand/react/shallow';
-import { applyUpdateAndRestart, checkForUpdateNow, startUpdateDownload } from '@/services/silentUpdater';
+import { applyUpdateAndRestart, checkForUpdateNow, retryUpdateDownload } from '@/services/silentUpdater';
 import { platformHasInstallableUpdate } from '@/services/updateService';
 import { DownloadProgressBar, InstallErrorAlert, useOpenUpdateSettings } from './UpdateInfoCard';
+import { computeAnchoredPopoverStyle } from './shell/popoverPosition';
 import { ModalPortal } from './ui/Modal';
 
 export function UpdatePanel({
@@ -17,10 +19,7 @@ export function UpdatePanel({
 }) {
   const { t } = useTranslation();
   const panel = useRef<HTMLDivElement>(null);
-  const [position, setPosition] = useState<{ top?: number; bottom?: number; right: number }>({
-    top: 40,
-    right: 8,
-  });
+  const [position, setPosition] = useState<React.CSSProperties>({});
   const {
     updateInfo,
     downloadStatus,
@@ -46,17 +45,15 @@ export function UpdatePanel({
   );
   const openUpdateSettings = useOpenUpdateSettings();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const updatePosition = () => {
       const rect = anchorRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const right = Math.max(8, Math.round(window.innerWidth - rect.right));
-      // When anchored to the bottom StatusBar (Chapter 8 B2), open upward above the bar
-      if (rect.top > window.innerHeight / 2) {
-        setPosition({ bottom: Math.max(8, Math.round(window.innerHeight - rect.top + 8)), right });
-      } else {
-        setPosition({ top: Math.round(rect.bottom + 6), right });
-      }
+      if (!rect || !panel.current) return;
+      setPosition(computeAnchoredPopoverStyle(rect, {
+        panelWidth: panel.current.offsetWidth,
+        estimatedHeight: panel.current.offsetHeight,
+        margin: 8,
+      }));
     };
     updatePosition();
     window.addEventListener('resize', updatePosition);
@@ -102,7 +99,7 @@ export function UpdatePanel({
         ? t('mirrorChyan.githubRateLimited')
         : updateInfo?.githubError?.code === 'unauthorized'
           ? t('mirrorChyan.githubTokenInvalid')
-          : updateInfo?.hasUpdate && !updateInfo.downloadUrl && platformCanInstall
+          : updateInfo?.hasUpdate && !updateInfo.downloadUrl && platformCanInstall && downloadStatus !== 'completed'
             ? t('mirrorChyan.noDownloadUrl')
             : '';
   const attention = Boolean(attentionReason);
@@ -111,11 +108,6 @@ export function UpdatePanel({
   if (!updateInfo?.hasUpdate && !attention && !hasInstallError && downloadStatus !== 'failed') {
     return null;
   }
-
-  const retryDownload = () => {
-    useAppStore.getState().resetDownloadState();
-    void startUpdateDownload();
-  };
 
   return (
     <ModalPortal>
@@ -146,7 +138,7 @@ export function UpdatePanel({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
-                  disabled={updateCheckLoading}
+                  disabled={updateCheckLoading || installStatus === 'installing'}
                   onClick={() => void checkForUpdateNow()}
                   className="flex items-center gap-1.5 rounded-md bg-bg-tertiary px-2.5 py-1.5 text-xs text-text-secondary hover:bg-bg-hover disabled:opacity-50"
                 >
@@ -176,11 +168,12 @@ export function UpdatePanel({
             </div>
           )}
 
-          {hasInstallError && (
+          {hasInstallError && (detectPlatform(backendOS || undefined) === 'macos' ?
+            <div role="alert" className="text-xs text-error break-all">{installError}</div> :
             <InstallErrorAlert
               error={installError!}
               fallbackDir={installFallbackDir}
-              onRedownload={retryDownload}
+              onRedownload={retryUpdateDownload}
             />
           )}
 
@@ -201,7 +194,7 @@ export function UpdatePanel({
                 onClose();
                 void applyUpdateAndRestart();
               }}
-              onRetryClick={retryDownload}
+              onRetryClick={retryUpdateDownload}
               onSlowDownloadHintClick={() => {
                 openUpdateSettings();
                 onClose();

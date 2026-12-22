@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import clsx from 'clsx';
 import { useTranslation } from 'react-i18next';
-import i18n from '@/i18n';
+import i18n, { uiLanguage } from '@/i18n';
 import { petitServerDayKey } from '@/stores/accountStateStore';
 import {
   calcCatchesPerHour,
@@ -12,7 +12,8 @@ import {
 import { HarvestCalendarCard } from './HarvestCalendarCard';
 import { HarvestProfitCard } from './HarvestProfitCard';
 import { HarvestSessionList } from './HarvestSessionList';
-import { Segmented } from './ui/FeaturePage';
+import { BeachcombingSummary } from './BeachcombingSummary';
+import { Segmented } from './ui/Segmented';
 import { raritySortRank } from '@/utils/fishRarity';
 import {
   calcWeightedUnitPrice,
@@ -52,7 +53,7 @@ function monthDaysList(monthKey: string): string[] {
 function formatDayHeading(dayKey: string): string {
   const [y, m, d] = dayKey.split('-').map(Number);
   if (!y || !m || !d) return dayKey;
-  const weekday = new Intl.DateTimeFormat(i18n.language, { weekday: 'short', timeZone: 'UTC' }).format(
+  const weekday = new Intl.DateTimeFormat(uiLanguage(), { weekday: 'short', timeZone: 'UTC' }).format(
     new Date(Date.UTC(y, m - 1, d)),
   );
   return i18n.t('stats.harvest.report.dayHeading', { year: y, month: m, day: d, weekday });
@@ -104,7 +105,7 @@ export function HarvestReportPanel({
   onChangeProfitSettings,
 }: HarvestReportPanelProps) {
   const { t, i18n: i18nInstance } = useTranslation();
-  const lang = i18nInstance.language;
+  const lang = uiLanguage(i18nInstance.language);
   const kt = (key: string, options?: Record<string, unknown>) => t(`stats.harvest.kinds.${kind}.${key}`, options);
   const fmt = (value: number) => value.toLocaleString(lang);
   const todayKey = petitServerDayKey();
@@ -303,7 +304,7 @@ export function HarvestReportPanel({
 
   if (error) {
     return (
-      <div className="rounded-[8px] border border-error/30 bg-error/10 p-4 text-sm text-error">
+      <div className="rounded-md border border-error/30 bg-error/10 p-4 text-sm text-error">
         {kt('loadError', { error })}
       </div>
     );
@@ -311,9 +312,9 @@ export function HarvestReportPanel({
 
   if (!loading && !hasAnyDays) {
     return (
-      <section className="flex-1 min-h-60 rounded-[8px] border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
+      <section className="flex-1 min-h-60 rounded-md border border-dashed border-border-strong bg-bg-elevated flex flex-col items-center justify-center text-center gap-3 p-8">
         <h2 className="text-base font-bold text-text-primary">{meta.emptyTitle}</h2>
-        <p className="text-[13px] leading-5 text-text-muted max-w-[460px]">{meta.emptyHint}</p>
+        <p className="text-reading leading-5 text-text-muted max-w-[460px]">{meta.emptyHint}</p>
         {canOpenAssist && onNavigateAssist && (
           <div className="pt-1">
             <button type="button" onClick={onNavigateAssist} className="mp-btn mp-btn-sm mp-btn-primary">
@@ -327,24 +328,27 @@ export function HarvestReportPanel({
 
   return (
     <div className="w-full flex flex-col gap-4 shrink-0">
+      {kind === 'shore' && (
+        <BeachcombingSummary sessions={sessions} now={Date.now()} day={selectedDay} />
+      )}
       {/* 4 张当日核心 KPI 卡 */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="mp-card p-3 sm:p-4 flex flex-col gap-1.5">
           <span className="text-xs font-medium text-text-muted">{kt('dayHarvest')}</span>
           <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
             <span>{fmt(dayCatches)}</span>
-            <span className="text-[13px] font-medium text-text-secondary">{meta.unit}</span>
+            <span className="text-reading font-medium text-text-secondary">{meta.unit}</span>
           </div>
           <div className="flex flex-wrap items-center gap-x-1.5 text-xs text-text-muted tabular-nums">
-            <span className="font-semibold text-[#b45309] dark:text-amber-300">
+            <span className="font-semibold mp-rarity-gold">
               {t('stats.harvest.common.goldCount', { n: dayRarity.gold })}
             </span>
             <span>·</span>
-            <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
+            <span className="font-semibold mp-rarity-purple">
               {t('stats.harvest.common.purpleCount', { n: dayRarity.purple })}
             </span>
             <span>·</span>
-            <span className="font-semibold text-[#c026d3] dark:text-fuchsia-300">
+            <span className="font-semibold mp-rarity-radiant">
               {t('stats.harvest.common.radiantCount', { n: dayRadiant })}
             </span>
             {dayNew > 0 && (
@@ -360,7 +364,7 @@ export function HarvestReportPanel({
           <span className="text-xs font-medium text-text-muted">{t('stats.harvest.report.speciesKinds')}</span>
           <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
             <span>{daySpeciesRows.length}</span>
-            <span className="text-[13px] font-medium text-text-secondary">{t('stats.harvest.common.speciesUnit')}</span>
+            <span className="text-reading font-medium text-text-secondary">{t('stats.harvest.common.speciesUnit')}</span>
           </div>
           <div className="text-xs text-text-muted tabular-nums">
             {t('stats.harvest.report.monthLine', {
@@ -388,7 +392,7 @@ export function HarvestReportPanel({
           <div className="text-xl sm:text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
             <span>{dayProfit.pricedCount > 0 ? `≈ ${formatDough(dayProfit.directWeighted)}` : '—'}</span>
             {dayProfit.pricedCount > 0 && (
-              <span className="text-[13px] font-medium text-text-secondary">{t('stats.harvest.common.coins')}</span>
+              <span className="text-reading font-medium text-text-secondary">{t('stats.harvest.common.coins')}</span>
             )}
           </div>
           <div className="text-xs text-text-muted tabular-nums">
@@ -463,16 +467,16 @@ export function HarvestReportPanel({
                       : `${row.displayName} × ${row.count}`;
                   const pillTone =
                     row.rarity === 'gold'
-                      ? 'border-amber-500/40 bg-amber-500/10 text-[#b45309] dark:text-amber-300'
+                      ? 'mp-chip-gold'
                       : row.rarity === 'purple'
-                        ? 'border-purple-500/40 bg-purple-500/10 text-[#7c3aed] dark:text-purple-300'
+                        ? 'mp-chip-purple'
                         : 'border-border bg-bg-canvas text-text-primary';
                   return (
                     <span
                       key={row.name}
-                      title={title}
+                      data-mp-tooltip={title}
                       className={clsx(
-                        'inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 py-1 text-xs font-medium tabular-nums',
+                        'inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium tabular-nums',
                         pillTone,
                       )}
                     >
@@ -500,7 +504,7 @@ export function HarvestReportPanel({
                     return (
                       <div
                         key={item.hour}
-                        className="rounded-[6px] border border-border bg-bg-canvas px-2.5 py-1.5 text-xs tabular-nums"
+                        className="rounded-sm border border-border bg-bg-canvas px-2.5 py-1.5 text-xs tabular-nums"
                       >
                         <div className="flex items-center justify-between">
                           <span className="text-text-muted">
@@ -527,12 +531,13 @@ export function HarvestReportPanel({
             title={profitScope === 'day' ? kt('dayProfitTitle') : kt('monthProfitTitle')}
             headerAside={
               <Segmented
-                label={t('stats.harvest.report.scopeLabel')}
+                semantic="toggle"
+                ariaLabel={t('stats.harvest.report.scopeLabel')}
                 value={profitScope}
                 onChange={setProfitScope}
                 options={[
-                  ['day', t('stats.harvest.report.scopeDay')],
-                  ['month', t('stats.harvest.report.scopeMonth')],
+                  { value: 'day', label: t('stats.harvest.report.scopeDay') },
+                  { value: 'month', label: t('stats.harvest.report.scopeMonth') },
                 ] as const}
               />
             }

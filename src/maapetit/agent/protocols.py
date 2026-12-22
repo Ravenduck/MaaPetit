@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from maapetit.agent.daily.exploration import DialogueHit
     from maapetit.agent.daily.runtime import OCRHit
     from maapetit.agent.fishing_vision import BiteHit
-    from maapetit.agent.food_vision import FoodStatus
+    from maapetit.agent.stamina.vision import FoodStatus
     from maapetit.agent.navigation.controller import ControllerProtocol
 
 
@@ -158,6 +158,7 @@ class CoastalVisionProtocol(Protocol):
         *,
         hint_xy: tuple[int, int] | None = None,
         vertical_scale: float = 1.0,
+        horizontal_scale: float = 1.0,
     ) -> CastReticle | None: ...
 
 

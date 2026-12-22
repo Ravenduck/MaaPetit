@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { animateDialog } from '../../utils/dialogMotion';
 import { createPortal } from 'react-dom';
 
 const FOCUSABLE_SELECTOR = [
@@ -14,13 +15,17 @@ interface ModalFocusTrapOptions {
   active?: boolean;
   containerRef: RefObject<HTMLElement | null>;
   initialFocusRef?: RefObject<HTMLElement | null>;
+  nativeDialogRef?: RefObject<HTMLDialogElement | null>;
   onEscape: () => void;
 }
 
 function getFocusableElements(container: HTMLElement): HTMLElement[] {
   return Array.from(container.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
     (element) =>
-      element.getAttribute('aria-hidden') !== 'true' && element.getClientRects().length > 0,
+      element.tabIndex >= 0 &&
+      !element.matches(':disabled') &&
+      !element.closest('[inert], [aria-hidden="true"]') &&
+      element.getClientRects().length > 0,
   );
 }
 
@@ -36,10 +41,16 @@ export function useModalFocusTrap({
   active = true,
   containerRef,
   initialFocusRef,
+  nativeDialogRef,
   onEscape,
 }: ModalFocusTrapOptions): () => boolean {
   const onEscapeRef = useRef(onEscape);
   const tokenRef = useRef<symbol>(Symbol('modal-trap'));
+
+  useLayoutEffect(() => {
+    const panel = containerRef.current;
+    if (active && panel?.dataset?.mpExpand !== undefined) return animateDialog(panel);
+  }, [active, containerRef]);
 
   useEffect(() => {
     onEscapeRef.current = onEscape;
@@ -58,19 +69,21 @@ export function useModalFocusTrap({
     initialFocus?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (!isTopTrap(token)) return;
+      if (!isTopTrap(token) || event.isComposing || event.keyCode === 229) return;
+      const nativeDialog = nativeDialogRef?.current;
 
       if (event.key === 'Escape') {
-        if (event.defaultPrevented) return;
+        // Leave native cancellation to showModal(), even if focus has moved to body.
+        if (event.defaultPrevented || nativeDialog?.open) return;
         event.preventDefault();
         event.stopPropagation();
         onEscapeRef.current();
         return;
       }
 
-      if (event.key !== 'Tab') return;
+      if (event.key !== 'Tab' || event.defaultPrevented) return;
 
-      const currentContainer = containerRef.current;
+      const currentContainer = nativeDialog?.open ? nativeDialog : containerRef.current;
       if (!currentContainer) return;
 
       const focusableElements = getFocusableElements(currentContainer);
@@ -101,7 +114,7 @@ export function useModalFocusTrap({
       if (idx !== -1) activeTrapStack.splice(idx, 1);
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, [active, containerRef, initialFocusRef]);
+  }, [active, containerRef, initialFocusRef, nativeDialogRef]);
 
   return useCallback(() => isTopTrap(tokenRef.current), []);
 }

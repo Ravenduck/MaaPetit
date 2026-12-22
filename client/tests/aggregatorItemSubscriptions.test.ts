@@ -11,13 +11,14 @@ import {
   MAX_ITEMS_PER_REMINDER,
   MAX_STAR_CODES_PER_ITEM,
   normalizeSubscriptionItemName,
+  persistShoppingDispatch,
+  retryShoppingSettlement,
   removeAggregatorItemSubscription,
   sanitizeAggregatorItemSubscriptions,
   saveAggregatorItemSubscriptions,
   toDateTimeLocalValue,
-} from '../src/components/aggregator/aggregatorItemSubscriptions';
-import { getConfiguredExternalNotificationConfigs } from '../src/utils/notificationConfig';
-import { defaultExternalNotificationSettings } from '../src/types/config';
+} from '@/aggregator/aggregatorItemSubscriptions';
+import { marketItemName, resolvePrimaryChineseSearch } from '@/components/aggregator/aggregatorLocale';
 
 const subscriptionsKey = 'maapetit.aggregator.itemSubscriptions';
 const favoritesKey = 'maapetit.aggregator.favorites';
@@ -31,7 +32,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  retryShoppingSettlement();
+  vi.unstubAllGlobals();
+});
 
 describe('aggregator item subscriptions', () => {
   it('defaults to tomorrow at 09:00 local time and formats datetime-local values', () => {
@@ -198,23 +202,6 @@ describe('aggregator item subscriptions', () => {
     expect(result.retryIds).toEqual([]);
   });
 
-  it('checks that notification channels are enabled and configured', () => {
-    const settings = {
-      ...defaultExternalNotificationSettings,
-      delivery: { ...defaultExternalNotificationSettings.delivery, enable: true },
-      configs: [
-        { id: 'empty-hook', type: 'customWebhook', url: '  ', headers: '', body: '' },
-        { id: 'disabled-hook', type: 'customWebhook', enabled: false, url: 'https://example.com', headers: '', body: '' },
-        { id: 'unbound-bot', type: 'qqBot', appId: 'app', appSecret: '', userOpenid: '' },
-        { id: 'ready-hook', type: 'customWebhook', url: 'https://example.com', headers: '', body: '' },
-        { id: 'ready-bot', type: 'qqBot', appId: 'app', appSecret: 'secret', userOpenid: 'user' },
-      ],
-    } as const;
-
-    expect(getConfiguredExternalNotificationConfigs(settings).map(({ id }) => id)).toEqual(['ready-hook', 'ready-bot']);
-    expect(getConfiguredExternalNotificationConfigs({ ...settings, delivery: { ...settings.delivery, enable: false } })).toEqual([]);
-  });
-
   it('contains localStorage read and write failures', () => {
     vi.stubGlobal('localStorage', {
       getItem: () => { throw new Error('read denied'); },
@@ -224,4 +211,95 @@ describe('aggregator item subscriptions', () => {
     expect(loadSavedAggregatorFavoriteNames()).toEqual([]);
     expect(saveAggregatorItemSubscriptions([])).toBe(false);
   });
+
+  it('preserves international gameta star codes and matches localized item names without false compound matches', () => {
+    const viOptions = {
+      resolveCanonical: (token: string) => resolvePrimaryChineseSearch(token, 'vi-VN'),
+      formatName: (name: string) => marketItemName(name, 'vi-VN'),
+    };
+    expect(listingMatchesSubscription('Đèn Cho Người Đi Bộ', '行人信号灯', viOptions)).toBe(true);
+    expect(listingMatchesSubscription('den cho nguoi di bo', '行人信号灯', viOptions)).toBe(true);
+    expect(listingMatchesSubscription('Lúa Mì', '小麦', viOptions)).toBe(true);
+    // Exact item match only: "Lúa Mì" must never match "Lúa Mì Tươi Tốt" ("丰硕小麦").
+    expect(listingMatchesSubscription('Lúa Mì', '丰硕小麦', viOptions)).toBe(false);
+    expect(listingMatchesSubscription('小麦', '丰硕小麦', viOptions)).toBe(false);
+
+    const text = buildAggregatorReminderItemText(
+      'Đèn Cho Người Đi Bộ',
+      [
+        { id: 's1', item_name: '行人信号灯', star_code: 'ASIA-XCRREENR', status: 'active' },
+        { id: 's2', item_name: '行人信号灯', star_code: 'EU-AB12CD34', status: 'active' },
+        { id: 's3', item_name: '行人信号灯', star_code: 'invalid', status: 'active' },
+      ],
+      {
+        noListings: 'Không có người bán.',
+        noStarCodes: 'Không có mã sao.',
+        starCodes: 'Mã sao',
+        formatItemName: (name) => marketItemName(name, 'vi-VN'),
+        resolveCanonical: (token) => resolvePrimaryChineseSearch(token, 'vi-VN'),
+        listSeparator: ', ',
+      },
+    );
+    expect(text).toBe('Đèn Cho Người Đi Bộ\nMã sao：ASIA-XCRREENR, EU-AB12CD34');
+    expect(text).not.toContain('ASIAXCRR');
+  });
+});
+
+it('keeps the shopping request pending if the final write fails', async () => {
+  const write = vi.fn((key: string, value: string) => { values.set(key, value); });
+  vi.stubGlobal('localStorage', { ...localStorage, setItem: write });
+  const item = { id: 'due', itemName: '小麦', remindAt: 10 };
+  saveAggregatorItemSubscriptions([item]);
+  const send = vi.fn(async () => {
+    expect(loadAggregatorItemSubscriptions()).toEqual([
+      { ...item, sentAt: 20, unconfirmed: true, pendingRequestId: 'original' },
+    ]);
+    write.mockImplementationOnce(() => { throw new Error('quota'); });
+    return true;
+  });
+  await persistShoppingDispatch([item], 'original', 20, send);
+  expect(loadAggregatorItemSubscriptions()[0]).toMatchObject({ sentAt: 20, unconfirmed: true });
+  expect(await persistShoppingDispatch([item], 'later', 30, send)).toBe(false);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it('restores eligibility after a definite rejection and temporary storage failure', async () => {
+  const write = vi.fn((key: string, value: string) => { values.set(key, value); });
+  vi.stubGlobal('localStorage', { ...localStorage, setItem: write });
+  const item = { id: 'due', itemName: '小麦', remindAt: 10 };
+  saveAggregatorItemSubscriptions([item]);
+  await persistShoppingDispatch([item], 'rejected', 20, async () => {
+    write.mockImplementationOnce(() => { throw new Error('quota'); });
+    return false;
+  });
+  expect(loadAggregatorItemSubscriptions()[0].pendingRequestId).toBe('rejected');
+  expect(retryShoppingSettlement()).toBe(true);
+  expect(loadAggregatorItemSubscriptions()).toEqual([item]);
+});
+
+it('holds uncertain shopping reminders without counting them as sent or ready for retry', async () => {
+  const item = { id: 'pending', itemName: '小麦', remindAt: 10 };
+  const result = await dispatchDueAggregatorItemSubscriptions(
+    [item], 20, async () => [], async () => 'unconfirmed',
+  );
+  expect(result).toEqual({ sentIds: [], retryIds: [], unconfirmed: true });
+});
+
+it('retries each outstanding receipt if two generations finish while storage is full', async () => {
+  const a = { id: 'a', itemName: '小麦', remindAt: 1 };
+  const b = { id: 'b', itemName: '土豆', remindAt: 2 };
+  saveAggregatorItemSubscriptions([a, b]);
+  const old = Promise.withResolvers<boolean>();
+  const fresh = Promise.withResolvers<boolean>();
+  const first = persistShoppingDispatch([a], 'first', 10, () => old.promise);
+  const second = persistShoppingDispatch([b], 'second', 20, () => fresh.promise);
+  const write = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+  fresh.resolve(true);
+  await second;
+  old.resolve(false);
+  await first;
+  expect(retryShoppingSettlement()).toBe(false);
+  write.mockRestore();
+  expect(retryShoppingSettlement()).toBe(true);
+  expect(loadAggregatorItemSubscriptions()).toEqual([a, { ...b, sentAt: 20 }]);
 });

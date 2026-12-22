@@ -9,7 +9,9 @@ import {
   Compass,
   Flower2,
   LibraryBig,
+  Shirt,
   SlidersHorizontal,
+  Sofa,
   Sparkles,
   Sprout,
   Store,
@@ -28,6 +30,7 @@ import {
 } from '@/services/explorationService';
 import { explorationFeatures } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
+import { useOptionalShell } from './shell/ShellContext';
 import { workbenchDialogStackReducer } from '@/utils/workbenchDialogStack';
 import type { FlowerColorId, FlowerFamilyId } from '@/utils/flowerHybrid';
 import type { CropWorkbenchTab } from './CropWorkbenchModal';
@@ -39,12 +42,15 @@ const CropWorkbenchModal = lazy(() => import('./CropWorkbenchModal').then((modul
 const CookingWorkbenchModal = lazy(() => import('./CookingWorkbenchModal').then((module) => ({ default: module.CookingWorkbenchModal })));
 const NeighborWorkbenchModal = lazy(() => import('./NeighborWorkbenchModal').then((module) => ({ default: module.NeighborWorkbenchModal })));
 const CreatureWorkbenchModal = lazy(() => import('./CreatureWorkbenchModal').then((module) => ({ default: module.CreatureWorkbenchModal })));
+const FurnitureWorkbenchModal = lazy(() => import('./FurnitureWorkbenchModal').then((module) => ({ default: module.FurnitureWorkbenchModal })));
+const ClothingWorkbenchModal = lazy(() => import('./ClothingWorkbenchModal').then((module) => ({ default: module.ClothingWorkbenchModal })));
 const StarseaWorkbenchModal = lazy(() => import('./StarseaWorkbenchModal').then((module) => ({ default: module.StarseaWorkbenchModal })));
 
 type Workbench =
   | { type: 'flower'; target?: { family: FlowerFamilyId; color: FlowerColorId; openDetail?: boolean } }
   | { type: 'crop'; tab: CropWorkbenchTab }
   | { type: 'cooking' | 'neighbor' | 'creature'; id?: string }
+  | { type: 'furniture' | 'clothing' }
   | { type: 'starsea'; id?: string; highlight?: string };
 
 const workbenches = [
@@ -53,6 +59,8 @@ const workbenches = [
   { type: 'cooking', icon: ChefHat, title: 'quickAssist.cookingTileTitle' },
   { type: 'neighbor', icon: Users, title: 'handbook.neighbors' },
   { type: 'creature', icon: Bug, title: 'handbook.creatures' },
+  { type: 'furniture', icon: Sofa, title: 'handbook.living.furniture' },
+  { type: 'clothing', icon: Shirt, title: 'handbook.living.clothing' },
   { type: 'starsea', icon: Compass, title: 'handbook.starsea' },
 ] as const;
 
@@ -75,6 +83,11 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
   const { enabled: assistEnabled, status: assistStatus, error: assistError } = useExplorationStore();
   const [now, setNow] = useState(() => Date.now());
   const [assistModalOpen, setAssistModalOpen] = useState(false);
+  const openAssist = (event: MouseEvent<HTMLButtonElement>) => {
+    // Pointer activation does not always focus the button the modal should return to.
+    event.currentTarget.focus({ preventScroll: true });
+    setAssistModalOpen(true);
+  };
   const [workbenchStack, dispatchWorkbenchStack] = useReducer(
     workbenchDialogStackReducer<{ key: number; workbench: Workbench }>,
     [],
@@ -96,6 +109,12 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
     });
   };
   const backWorkbench = useCallback(() => dispatchWorkbenchStack({ type: 'back' }), []);
+  const shell = useOptionalShell();
+  /** 花朵图鉴里格连商店的种子：关掉弹窗，去聚合站搜 */
+  const searchAggregator = (query: string) => {
+    dispatchWorkbenchStack({ type: 'close' });
+    shell?.openAggregatorSearch(query);
+  };
   const openTile = (type: Workbench['type']) => openWorkbench(type === 'crop' ? { type, tab: 'radiant' } : { type });
   const jumpToFlower = (family: FlowerFamilyId, color: FlowerColorId) =>
     openWorkbench({ type: 'flower', target: { family, color, openDetail: true } });
@@ -109,9 +128,10 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
     return () => window.clearInterval(timer);
   }, []);
 
-  const dayKey = petitServerDayKey(now);
-  const resetCountdown = nextDailyResetCountdown(now);
-  const market = cropMarketWindowInfo(now);
+  const server = useAppStore((state) => state.gameServer);
+  const dayKey = petitServerDayKey(now, server);
+  const resetCountdown = nextDailyResetCountdown(now, server);
+  const market = cropMarketWindowInfo(now, server);
   const marketNextClock = market.nextLabel.split(' ')[0] || '';
 
   const enabledItems = useMemo(
@@ -150,7 +170,8 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
             <Suspense fallback={isActive ? loading : null}>
               {target.type === 'flower' && <FlowerWorkbenchModal open={isActive} onClose={closeWorkbench}
                 navigationBack={navigationBack} initialTarget={target.target ?? null}
-                onJumpToNeighbor={jumpToNeighbor} onJumpToStarsea={jumpToStarsea} />}
+                onJumpToNeighbor={jumpToNeighbor} onJumpToStarsea={jumpToStarsea}
+                onSearchAggregator={shell ? searchAggregator : undefined} />}
               {target.type === 'crop' && <CropWorkbenchModal open={isActive} onClose={closeWorkbench}
                 navigationBack={navigationBack} initialTab={target.tab}
                 onJumpToFlower={jumpToFlower} onJumpToRecipe={jumpToRecipe} />}
@@ -163,6 +184,12 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               {target.type === 'creature' && <CreatureWorkbenchModal open={isActive} onClose={closeWorkbench}
                 navigationBack={navigationBack} initialCreatureId={target.id ?? null}
                 onJumpToStarsea={jumpToStarsea} />}
+              {target.type === 'furniture' && <FurnitureWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} onJumpToNeighbor={jumpToNeighbor}
+                onSearchAggregator={shell ? searchAggregator : undefined} />}
+              {target.type === 'clothing' && <ClothingWorkbenchModal open={isActive} onClose={closeWorkbench}
+                navigationBack={navigationBack} onJumpToNeighbor={jumpToNeighbor}
+                onSearchAggregator={shell ? searchAggregator : undefined} />}
               {target.type === 'starsea' && <StarseaWorkbenchModal open={isActive} onClose={closeWorkbench}
                 navigationBack={navigationBack} initialIsletId={target.id ?? null}
                 initialHighlightCreatureId={target.highlight} onJumpToCreature={jumpToCreature}
@@ -179,14 +206,14 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
       <div className="flex min-w-0 flex-wrap items-center gap-1.5 px-1">
         <span
           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-bg-secondary px-2.5 py-1 text-xs text-text-secondary tabular-nums"
-          title={t('quickAssist.resetTooltip', { dayKey, countdown: resetCountdown })}
+          data-mp-tooltip={t('quickAssist.resetTooltip', { dayKey, countdown: resetCountdown })}
         >
           <Clock className="h-3.5 w-3.5 text-accent" />
           {t('quickAssist.resetCompact', { countdown: resetCountdown })}
         </span>
         <details className="relative shrink-0">
           <summary className="flex cursor-pointer list-none items-center gap-1 rounded-md border border-border bg-bg-secondary px-2 py-1 text-text-primary"
-            aria-label={t('handbook.menu')} title={t('handbook.menu')}>
+            aria-label={t('handbook.menu')} data-mp-tooltip={t('handbook.menu')}>
             <LibraryBig className="h-4 w-4 text-accent" />
           </summary>
           <div className="absolute right-0 top-full z-50 mt-1 min-w-44 space-y-1 rounded-lg border border-border bg-bg-secondary p-1.5 shadow-xl">
@@ -215,7 +242,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
                     : 'border-accent/50 bg-accent/15 text-accent hover:bg-accent/25'
                   : 'border-border bg-bg-secondary text-text-primary hover:bg-bg-hover',
               )}
-              title={
+              data-mp-tooltip={
                 assistError ||
                 (selectedCount > 0
                   ? t('residentAssist.compactTooltipSelected', {
@@ -237,14 +264,15 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
             </button>
             <button
               type="button"
-              onClick={() => setAssistModalOpen(true)}
+              onClick={openAssist}
               className={clsx(
                 'inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-medium transition-colors',
                 assistModalOpen
                   ? 'border-accent/50 bg-accent/15 text-accent'
                   : 'border-border bg-bg-secondary text-text-secondary hover:bg-bg-hover hover:text-text-primary',
               )}
-              title={t('residentAssist.configTooltip')}
+              data-mp-tooltip="" aria-label={t('residentAssist.configTooltip')}
+              aria-haspopup="dialog"
               aria-expanded={assistModalOpen}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
@@ -265,25 +293,25 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
     <div className="rounded-xl border border-border bg-bg-secondary p-3.5 space-y-2.5">
       {/* 标题行 */}
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[13px] font-semibold tracking-tight text-text-primary">
+        <span className="truncate text-reading font-semibold tracking-tight text-text-primary">
           {t('quickAssist.title')}
         </span>
-        <span className="shrink-0 rounded-md bg-accent/12 px-2 py-0.5 text-[11px] font-medium text-accent tabular-nums">
+        <span className="shrink-0 rounded-md bg-accent/12 px-2 py-0.5 text-caption font-medium text-accent tabular-nums">
           {dayKey}
         </span>
       </div>
 
-      {/* 顶部双状态条：日切倒计时 + 格连菜市 */}
+      {/* 顶部双状态条：日切倒计时 + 今日菜市 */}
       <div className="grid grid-cols-2 gap-2">
         <div
           className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-bg-primary/70 px-2.5 py-2"
-          title={t('quickAssist.resetTooltip', { dayKey, countdown: resetCountdown })}
+          data-mp-tooltip={t('quickAssist.resetTooltip', { dayKey, countdown: resetCountdown })}
         >
           <span className="inline-flex items-center gap-1.5 min-w-0 text-xs font-medium text-text-secondary">
             <Clock className="h-3.5 w-3.5 shrink-0 text-accent" />
             <span className="truncate">{t('quickAssist.resetTileLabel')}</span>
           </span>
-          <span className="truncate text-[13px] font-semibold text-text-primary tabular-nums leading-tight">
+          <span className="truncate text-reading font-semibold text-text-primary tabular-nums leading-tight">
             {resetCountdown}
           </span>
         </div>
@@ -292,27 +320,27 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
           type="button"
           onClick={() => openWorkbench({ type: 'crop', tab: 'market' })}
           className="flex flex-col justify-between gap-1 rounded-xl border border-border/70 bg-bg-primary/70 px-2.5 py-2 text-left transition-colors hover:border-accent/45 hover:bg-accent/10 group"
-          title={`${t('quickAssist.marketNextCountdown', {
+          data-mp-tooltip={`${t('quickAssist.marketNextCountdown', {
             next: market.nextLabel,
             countdown: market.countdown,
           })} · ${t('quickAssist.cropMarketOpenTooltip')}`}
         >
           <span className="flex w-full items-center justify-between gap-1 min-w-0">
             <span className="inline-flex items-center gap-1 min-w-0 text-xs">
-              <Store className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-300" />
+              <Store className="h-3.5 w-3.5 shrink-0 text-accent" />
               <span className="truncate font-medium text-text-primary/90 group-hover:text-accent transition-colors">
                 {t('quickAssist.marketTitle')}
               </span>
             </span>
-            <span className="shrink-0 rounded bg-sky-500/18 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-sky-700 dark:text-sky-300">
+            <span className="shrink-0 rounded mp-accent-tint px-1.5 py-0.5 text-caption font-semibold leading-none">
               {market.label}
             </span>
           </span>
           <span className="flex w-full items-center justify-between gap-1 min-w-0 leading-tight">
-            <span className="truncate text-[13px] font-semibold text-text-primary tabular-nums">
+            <span className="truncate text-reading font-semibold text-text-primary tabular-nums">
               {market.countdown}
             </span>
-            <span className="inline-flex shrink-0 items-center gap-0.5 text-[11.5px] font-medium text-text-secondary tabular-nums group-hover:text-accent transition-colors">
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-caption font-medium text-text-secondary tabular-nums group-hover:text-accent transition-colors">
               <span>{marketNextClock}</span>
               <ChevronRight className="h-3.5 w-3.5" />
             </span>
@@ -320,13 +348,13 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
         </button>
       </div>
 
-      {/* 六大工作台 */}
-      <div className="grid grid-cols-3 gap-2">
+      {/* 八个工作台 */}
+      <div className="grid grid-cols-4 gap-2">
         {workbenches.map(({ type, icon: Icon, title }) => (
-          <button key={type} type="button" onClick={() => openTile(type)} title={t(title)} aria-haspopup="dialog"
+              <button key={type} type="button" onClick={() => openTile(type)} data-mp-tooltip="" aria-label={t(title)} aria-haspopup="dialog"
             className="group flex min-w-0 flex-col items-center gap-1.5 rounded-xl border border-border/70 bg-bg-primary px-1 py-2.5 text-center hover:border-accent/50 hover:bg-accent/10">
             <span className="grid h-8 w-8 place-items-center rounded-lg bg-accent/10 text-accent"><Icon size={16} /></span>
-            <span className="max-w-full text-[12px] font-semibold leading-tight text-text-primary [overflow-wrap:anywhere]">{t(title)}</span>
+            <span className="max-w-full text-body font-semibold leading-tight text-text-primary [overflow-wrap:anywhere]">{t(title)}</span>
           </button>
         ))}
       </div>
@@ -346,7 +374,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
           {/* 统一总开关行 */}
           <label
             className="relative flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5"
-            title={assistError || t('residentAssist.masterTooltip')}
+            data-mp-tooltip={assistError || t('residentAssist.masterTooltip')}
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <span
@@ -363,16 +391,16 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
               </span>
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="text-[13px] font-semibold text-text-primary">
+                  <span className="text-reading font-semibold text-text-primary">
                     {t('residentAssist.title')}
                   </span>
-                  <span className="rounded border border-border/70 bg-bg-tertiary px-1.5 py-0.5 font-mono text-[11px] font-medium leading-none text-text-primary/90">
+                  <span className="rounded border border-border/70 bg-bg-tertiary px-1.5 py-0.5 font-mono text-caption font-medium leading-none text-text-primary/90">
                     {dialogueHotkey}
                   </span>
                   {assistEnabled && (
                     <span
                       className={clsx(
-                        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none',
+                        'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-caption font-semibold leading-none',
                         assistStatus === 'running'
                           ? 'bg-accent/18 text-accent'
                           : assistStatus === 'error'
@@ -418,7 +446,7 @@ export function AccountStatusActions({ compact = false }: AccountStatusActionsPr
           {/* 全宽已选功能标签 + 底部通栏管理入口 */}
           <button
             type="button"
-            onClick={() => setAssistModalOpen(true)}
+            onClick={openAssist}
             className="block w-full border-t border-border/60 text-left transition-colors hover:bg-bg-hover/45 group"
             aria-haspopup="dialog"
             aria-expanded={assistModalOpen}

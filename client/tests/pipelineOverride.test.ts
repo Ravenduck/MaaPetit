@@ -61,6 +61,26 @@ function makeTask(optionValues: SelectedTask['optionValues']): SelectedTask {
   };
 }
 
+describe('DirectML global device selection', () => {
+  const fragment = JSON.parse(readFileSync(new URL('../../options/Runtime.json', import.meta.url), 'utf8'));
+  const project = { ...testInterface, ...fragment };
+  function params(enabled: boolean, device?: string) {
+    const values = initializeAllOptionValues(project.global_option, project.option, {
+      DirectMLAcceleration: { type: 'switch', value: enabled },
+      ...(device && { DirectMLDevice: { type: 'input', values: { device } } }),
+    });
+    const overrides = JSON.parse(generateTaskPipelineOverride(makeTask({}), project, 'petit_windows', 'default', values));
+    return overrides.filter((node: Record<string, unknown>) => node.MaaPetit_DirectMLAcceleration)
+      .at(-1).MaaPetit_DirectMLAcceleration.custom_action_param;
+  }
+
+  it('defaults legacy configs to auto and only forwards the saved identity while enabled', () => {
+    expect(params(true)).toEqual({ enabled: true, device: 'auto' });
+    expect(params(true, 'a'.repeat(64))).toEqual({ enabled: true, device: 'a'.repeat(64) });
+    expect(params(false, 'a'.repeat(64))).toEqual({ enabled: false });
+  });
+});
+
 describe('auto-recovery movement options', () => {
   const fragment = JSON.parse(readFileSync(new URL('../../tasks/AutoRecovery.json', import.meta.url), 'utf8'));
   const project = { ...testInterface, ...fragment };
@@ -180,6 +200,7 @@ describe('restoring saved tree routes', () => {
     const values = initializeAllOptionValues(tree.task[0].option, tree.option, {
       TreeChopping_Route: { type: 'select', caseName: 'orchard_select' },
       TreeChopping_OrchardHeading: { type: 'select', caseName: 'south' },
+      TreeChopping_AutoPickup: { type: 'switch', value: false },
       TreeChopping_AutoEat: { type: 'switch', value: false },
     });
     const task = { ...makeTask(values), taskName: 'tree_chopping' };
@@ -197,6 +218,29 @@ describe('restoring saved tree routes', () => {
     values.TreeChopping_Route = { type: 'select', caseName: 'line' };
     expect(errors()).toEqual([]);
     expect(params().orchard_code).toBeUndefined();
+  });
+
+  it.each(['line', 'low_angle_backward', 'blind'])('restores auto pickup on %s', (route) => {
+    for (const saved of [undefined, false, true]) {
+      const values: SelectedTask['optionValues'] = {
+        TreeChopping_Route: { type: 'select', caseName: route },
+      };
+      if (saved !== undefined) values.TreeChopping_AutoPickup = { type: 'switch', value: saved };
+      const options = initializeAllOptionValues(tree.task[0].option, tree.option, values);
+      expect(options.TreeChopping_AutoPickup).toEqual({ type: 'switch', value: saved ?? true });
+      const task = { ...makeTask(options), taskName: 'tree_chopping' };
+      const params = () => JSON.parse(generateTaskPipelineOverride(task, project, 'petit_windows', 'default'))
+        .at(-1).MaaPetit_TreeChopping.custom_action_param;
+      const initial = params();
+      expect(initial).toMatchObject({ route_style: route, auto_pickup: saved ?? true, auto_eat: true });
+      expect(initial.pickup_on_move).toBe(saved === false ? undefined : false);
+      options.TreeChopping_PickupOnMove = { type: 'switch', value: true };
+      expect(params().pickup_on_move).toBe(saved === false ? undefined : true);
+      options.TreeChopping_Route = { type: 'select', caseName: 'orchard_select' };
+      const orchard = params();
+      expect(orchard).not.toHaveProperty('auto_pickup');
+      expect(orchard).not.toHaveProperty('pickup_on_move');
+    }
   });
 
   it.each([undefined, false, true])('shares TreeChopping_AutoEat on the blind route: %s', (saved) => {

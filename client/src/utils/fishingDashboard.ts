@@ -1,3 +1,5 @@
+import { uiLanguage } from '@/i18n';
+import { runSession } from './harvestSnapshot';
 import {
   calcCatchesPerHour,
   calculateCatchRatePct,
@@ -129,8 +131,26 @@ export function resolveFishIconName(rawName: string): string {
   return normalizeFishLookupName(rawName) || rawName.trim();
 }
 
-/**
- * Compute an upper Y-axis bound whose midpoint (`max / 2`) renders cleanly with
+/** Format a chart value with one decimal place (non-finite values become "0.0"). */
+export function formatChartDecimal(value: number): string {
+  return Number.isFinite(value) ? value.toFixed(1) : '0.0';
+}
+
+/** Build a smooth cubic path through chart points (midpoint X control points). */
+export function buildSmoothChartPath(points: ReadonlyArray<{ x: number; y: number }>): string {
+  if (points.length === 0) return '';
+  if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p0 = points[i];
+    const p1 = points[i + 1];
+    const midX = ((p0.x + p1.x) / 2).toFixed(1);
+    d += ` C ${midX} ${p0.y.toFixed(1)}, ${midX} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
+  }
+  return d;
+}
+
+/** Compute an upper Y-axis bound whose midpoint (`max / 2`) renders cleanly with
  * zero duplicate or rounded-away ticks for both small integers and decimal rates.
  */
 export function computeNiceAxisMax(rawMax: number, allowDecimal = false): number {
@@ -322,7 +342,7 @@ export function findLatestSession(
   for (const [day, doc] of Object.entries(daysMap)) {
     for (const session of doc.sessions ?? []) {
       const ts =
-        Date.parse(session.updated_at || session.ended_at || session.started_at || '') ||
+        Date.parse(session.started_at || session.updated_at || session.ended_at || '') ||
         Date.parse(`${day}T00:00:00`) ||
         0;
       if (session.status === 'running') {
@@ -539,12 +559,13 @@ export function buildFishRanking(
       const ra = raritySortRank(a.rarity);
       const rb = raritySortRank(b.rarity);
       if (ra !== rb) return ra - rb;
-      return a.name.localeCompare(b.name, 'zh-CN');
+      return a.name.localeCompare(b.name, uiLanguage());
     });
 }
 
 export function buildFishingScopeSnapshot(params: {
   scope: FishingTimeScope;
+  runId?: string;
   daysMap: Record<string, FishingDayDoc>;
   totals?: FishingStatsResponse['stats']['totals'];
   todayKey: string;
@@ -555,7 +576,8 @@ export function buildFishingScopeSnapshot(params: {
 }): FishingScopeSnapshot {
   const { scope, daysMap, totals, todayKey, monthKey, knownRarity, fishFilter, profitSettings } = params;
   const allDayKeys = Object.keys(daysMap).sort();
-  const latest = findLatestSession(daysMap);
+  const owned = params.runId && runSession(daysMap[todayKey]?.sessions, params.runId);
+  const latest = params.runId ? (owned ? { session: owned, day: todayKey } : null) : findLatestSession(daysMap);
   const isFiltered = fishFilter !== 'all';
 
   let dayKeys: string[] = [];
@@ -848,6 +870,80 @@ export function buildQualityDonutSegments(
       softColor: 'rgba(56, 189, 248, 0.16)',
     },
   ];
+}
+
+/** 环形图给非零扇区保留的最小可见占比：扇区太小时会被相邻扇区遮住。 */
+export const DONUT_MIN_VISIBLE_SHARE = 0.02;
+
+/**
+ * 一个非零环形图扇区的绘制布局（弧长与偏移都换算成圆周像素）。
+ * 返回的 segment 保留真实 count/pct，图例、提示和中心读数仍使用真实数据。
+ */
+export interface DonutArcSlice<T> {
+  segment: T;
+  dashLength: number;
+  dashOffset: number;
+}
+
+/**
+ * 把环形图扇区排成互不重叠的圆弧：调用方必须用 butt 圆头（round 圆头会向两侧
+ * 多画出半个描边宽，把太小的扇区盖住）。
+ *
+ * 非零扇区真实占比小于 DONUT_MIN_VISIBLE_SHARE 时会抬到该值，多出的部分从其余
+ * 扇区按占比从大到小依次扣除（不会把任何扇区扣到阈值以下），绘制弧长之和仍等于
+ * 整圈。扇区太多、无法让每个都达到阈值时，按真实占比绘制。
+ */
+export function buildDonutArcs<T extends Pick<DonutSegment, 'id' | 'count'>>(
+  segments: readonly T[],
+  circumference: number,
+): DonutArcSlice<T>[] {
+  if (!Number.isFinite(circumference) || circumference <= 0) return [];
+  const positive = segments.filter((seg) => seg.count > 0);
+  const total = positive.reduce((sum, seg) => sum + seg.count, 0);
+  if (positive.length === 0 || total <= 0) return [];
+
+  const shares = positive.map((seg) => seg.count / total);
+  let display = shares;
+  // 扇区数太多时不可能让每个都占到最小占比，此时按真实占比绘制。
+  if (positive.length * DONUT_MIN_VISIBLE_SHARE < 1) {
+    const below = shares.map((share) => share < DONUT_MIN_VISIBLE_SHARE);
+    const deficit = shares.reduce(
+      (sum, share, index) => sum + (below[index] ? DONUT_MIN_VISIBLE_SHARE - share : 0),
+      0,
+    );
+    if (deficit > 0) {
+      // 从大扇区开始扣除额度，且每个扇区最多扣到阈值；上面的扇区数检查保证额度一定够扣。
+      const order = shares
+        .map((_, index) => index)
+        .filter((index) => !below[index])
+        .sort((a, b) => shares[b] - shares[a]);
+      display = shares.slice();
+      let remaining = deficit;
+      for (const index of order) {
+        if (remaining <= 0) break;
+        const take = Math.min(remaining, display[index] - DONUT_MIN_VISIBLE_SHARE);
+        if (take > 0) {
+          display[index] -= take;
+          remaining -= take;
+        }
+      }
+      below.forEach((flag, index) => {
+        if (flag) display[index] = DONUT_MIN_VISIBLE_SHARE;
+      });
+    }
+  }
+
+  let offset = 0;
+  return positive.map((seg, index) => {
+    const dashLength = display[index] * circumference;
+    const slice: DonutArcSlice<T> = {
+      segment: seg,
+      dashLength,
+      dashOffset: -offset,
+    };
+    offset += dashLength;
+    return slice;
+  });
 }
 
 /** Build donut segments for estimated 3★ / 2★ / 1★ distribution from configured star weights. */

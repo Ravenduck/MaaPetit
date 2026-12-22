@@ -48,6 +48,8 @@ Arch:
 sudo pacman -S webkit2gtk-4.1 libappindicator-gtk3 librsvg openssl libsoup3 base-devel
 ```
 
+Packaging the portable Linux build requires `strip` from GNU `binutils`. Before generating the integrity manifest, `scripts/package_linux.py package` runs `strip --strip-debug` on the staged copies of `MaaPetit` and `maapetitd`. The original Cargo binaries retain their debug information for troubleshooting.
+
 Runtime dependencies and tools:
 
 - **Linux controller libraries**: PipeWire (`libpipewire-0.3`), `libei` (Gamescope input), and `dbus` (`xdg-desktop-portal` ScreenCast). For `Portal + UInput`, the current user also needs read/write access to `/dev/uinput`.
@@ -213,4 +215,4 @@ To wrap an existing portable ZIP or staged directory, run `python scripts/releas
 
 The Unicode NSIS wizard supports Simplified Chinese and English. It installs per user at `%LOCALAPPDATA%\Programs\MaaPetit`, rejecting drive roots, Temp, Program Files and Windows folders. Close MaaPetit before installing. Upgrades preserve `config/`, `cache/`, `logs/`, `debug/` and `debug_exports/`. Uninstall keeps user data and OS credentials by default; silent `/S` removal also keeps them and never triggers UAC prompts, still removes legacy `HKCU\...\Run` keys owned by that directory, and skips scheduled autostart task cleanup unless already running elevated. Any interactive uninstall (whether or not you opt to delete data) removes autostart scheduled tasks (prompting for UAC when needed) and legacy `HKCU\...\Run` keys owned by that directory; choosing to delete data additionally removes the runtime directories above, and (only when uninstalling the registered primary installation) also clears the project's OS credentials and config master key.
 
-Background update checks are enabled by default every 30 minutes. Settings offer 15/30/60/360 minutes or disable automatic updates. The top bar shows a progress ring, then a download arrow. Only clicking the ready arrow while tasks are idle applies the update and restarts. In-app updates prefer the runtime ZIP and incremental patches over setup.exe. Release notes open in a centered dialog after an interactive upgrade launch, never on first install or unattended autostart.
+The app checks for updates at startup and every six hours. Reconnecting or returning to the window triggers a check only when due. You can also check manually at any time. Downloaded updates install automatically when the app is idle, then the app restarts. In-app updates prefer the runtime ZIP and incremental patches over setup.exe. Release notes open in a centered dialog after an interactive upgrade launch, never on first install or unattended autostart.

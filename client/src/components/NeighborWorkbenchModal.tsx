@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import clsx from 'clsx';
-import { Check } from 'lucide-react';
+import { uiLanguage } from '@/i18n';
+import { CollectIcon, CollectIconHint } from './handbook/CollectIcon';
+import { HandbookBatchMarkButton } from './handbook/HandbookBatchMarkButton';
 import { useHandbookProgress } from '@/hooks/useHandbookProgress';
-import { daysUntilBirthday, handbookName, hasNeighborText, isVietnameseLanguage, neighborBondUnlock, neighborText } from '@/utils/handbook';
+import { daysUntilBirthday, handbookName, hasNeighborText, neighborBondUnlock, neighborText } from '@/utils/handbook';
 import { cuisineByName } from '@/utils/handbookCooking';
 import { filterNeighbors, neighborById, neighbors } from '@/utils/handbookNeighbors';
 import { isletById } from '@/utils/handbookStarsea';
 import { DialogFrame } from './ui/DialogFrame';
 import { HandbookItemIcon } from './handbook/HandbookItemIcon';
 import { RecipePeekCard } from './handbook/RecipePeekCard';
+import { GiftTagPeek } from './handbook/GiftTagPeek';
+import { giftTagItems } from '@/utils/handbookGiftTags';
 import {
   HandbookChoice,
   HandbookHero,
@@ -36,47 +39,15 @@ interface NeighborCollectionViewProps {
   onToggle: (id: string) => void;
 }
 
-function NeighborMetButton({
-  checked,
-  label,
-  onToggle,
-  className,
-}: {
-  checked: boolean;
-  label: string;
-  onToggle: () => void;
-  className?: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-pressed={checked}
-      aria-label={label}
-      title={label}
-      onClick={onToggle}
-      className={clsx(
-        className,
-        'w-[26px] h-[26px] rounded-full inline-flex items-center justify-center shrink-0 transition-colors cursor-pointer',
-        checked
-          ? 'bg-accent text-on-accent shadow-[0_2px_6px_rgba(0,0,0,0.22)]'
-          : 'bg-bg-elevated border border-border text-text-muted hover:border-accent hover:text-text-primary shadow-[0_1px_3px_rgba(15,23,42,0.08)] dark:border-border-strong dark:shadow-[0_2px_6px_rgba(0,0,0,0.35)]',
-      )}
-    >
-      <Check size={14} strokeWidth={2.6} />
-    </button>
-  );
-}
-
 function NeighborListView({ items, owned, language, onSelect, onToggle }: NeighborCollectionViewProps) {
   const { t } = useTranslation();
   return (
     <div className="@container w-full" data-neighbor-list-stage="true">
-      <div className="hidden @[940px]:grid @[940px]:grid-cols-[240px_minmax(0,1fr)_200px_116px_38px] @[1120px]:grid-cols-[268px_minmax(0,1fr)_224px_128px_40px] @[1400px]:grid-cols-[300px_minmax(0,1fr)_252px_142px_44px] items-center gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5 px-3.5 @[1120px]:px-4 @[1400px]:px-5 pt-0.5 pb-1.5 text-[11px] font-semibold text-text-muted">
+      <div className="hidden @[940px]:grid @[940px]:grid-cols-[240px_minmax(0,1fr)_200px_116px] @[1120px]:grid-cols-[268px_minmax(0,1fr)_224px_128px] @[1400px]:grid-cols-[300px_minmax(0,1fr)_252px_142px] items-center gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5 px-3.5 @[1120px]:px-4 @[1400px]:px-5 pt-0.5 pb-1.5 text-caption font-semibold text-text-muted">
         <span>{t('handbook.neighborColNeighbor')}</span>
         <span>{t('handbook.neighborColHobbies')}</span>
         <span>{t('handbook.signatureRecipe')}</span>
         <span className="text-right">{t('handbook.neighborColBirthday')}</span>
-        <span className="text-center">{t('handbook.met')}</span>
       </div>
       <div className="flex flex-col gap-3.5 @[940px]:gap-2 pt-2 pr-2 @[940px]:pt-0 @[940px]:pr-0">
         {items.map((item) => {
@@ -90,37 +61,35 @@ function NeighborListView({ items, owned, language, onSelect, onToggle }: Neighb
             <article
               key={item.id}
               data-neighbor-list-row={item.id}
-              className="relative min-w-0 rounded-[10px] border border-border bg-bg-elevated shadow-[var(--mp-card-shadow)] hover:border-border-strong transition-colors py-3.5 px-4 @[940px]:py-2.5 @[940px]:px-3.5 @[1120px]:px-4 @[1400px]:px-5 flex flex-col gap-3 @[940px]:grid @[940px]:grid-cols-[240px_minmax(0,1fr)_200px_116px_38px] @[1120px]:grid-cols-[268px_minmax(0,1fr)_224px_128px_40px] @[1400px]:grid-cols-[300px_minmax(0,1fr)_252px_142px_44px] @[940px]:items-center @[940px]:gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5"
+              className="relative min-w-0 mp-surface hover:border-border-strong transition-colors py-3.5 px-4 @[940px]:py-2.5 @[940px]:px-3.5 @[1120px]:px-4 @[1400px]:px-5 flex flex-col gap-3 @[940px]:grid @[940px]:grid-cols-[240px_minmax(0,1fr)_200px_116px] @[1120px]:grid-cols-[268px_minmax(0,1fr)_224px_128px] @[1400px]:grid-cols-[300px_minmax(0,1fr)_252px_142px] @[940px]:items-center @[940px]:gap-3 @[1120px]:gap-3.5 @[1400px]:gap-5"
             >
-              <NeighborMetButton
-                checked={isMet}
-                label={metLabel}
-                onToggle={() => onToggle(item.id)}
-                className="absolute -top-[7px] -right-[7px] z-10 @[940px]:hidden"
-              />
-
               <div className="flex items-start gap-4 @[940px]:gap-3 min-w-0">
-                <div className="w-[72px] h-[72px] p-1 @[940px]:w-[50px] @[940px]:h-[50px] @[1120px]:w-[54px] @[1120px]:h-[54px] @[1400px]:w-[58px] @[1400px]:h-[58px] @[940px]:p-[3px] rounded-full shrink-0 bg-bg-panel border border-border/70 inline-flex items-center justify-center overflow-hidden">
+                <CollectIcon
+                  checked={isMet}
+                  label={metLabel}
+                  onToggle={() => onToggle(item.id)}
+                  className="w-[72px] h-[72px] p-1 @[940px]:w-[50px] @[940px]:h-[50px] @[1120px]:w-[54px] @[1120px]:h-[54px] @[1400px]:w-[58px] @[1400px]:h-[58px] @[940px]:p-[3px] rounded-full shrink-0 bg-bg-panel border border-border/70 inline-flex items-center justify-center overflow-hidden"
+                >
                   <HandbookItemIcon name={item.names['zh-CN']} size={64} rounded className="!w-full !h-full" />
-                </div>
+                </CollectIcon>
                 <div className="flex-1 min-w-0 pt-[1px] flex flex-col gap-[5px]">
                   <button
                     type="button"
                     onClick={() => onSelect(item.id)}
-                    className="text-[16px] @[940px]:text-[15px] font-bold leading-[22px] @[940px]:leading-5 text-text-primary pr-3.5 @[940px]:pr-0 truncate text-left after:absolute after:inset-0 after:rounded-[10px]"
+                    className="text-heading @[940px]:text-heading font-bold @[940px]:leading-5 text-text-primary pr-3.5 @[940px]:pr-0 truncate text-left after:absolute after:inset-0 after:rounded-panel"
                   >
                     {displayName}
                   </button>
                   <div className="flex flex-wrap items-center gap-1">
-                    <span className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] bg-bg-panel text-[11px] leading-[15px] font-medium text-text-secondary">
+                    <span className="mp-badge mp-badge-neutral font-medium text-text-secondary">
                       {neighborText(item.nickname, language)}
                     </span>
-                    <span className="inline-flex @[940px]:hidden items-center px-[5px] py-[1.5px] rounded-[4px] bg-bg-panel text-[11px] leading-[15px] font-medium text-text-secondary tabular-nums">
+                    <span className="inline-flex @[940px]:hidden items-center px-[5px] py-[1.5px] rounded-xs bg-bg-panel text-caption font-medium text-text-secondary tabular-nums">
                       {t('handbook.birthday', item.birthday)}
                     </span>
                     <span
                       data-neighbor-l2-countdown={item.id}
-                      className="inline-flex @[940px]:hidden items-center px-[5px] py-[1.5px] rounded-[4px] bg-[var(--mp-accent-soft)] text-[11px] leading-[15px] font-medium text-accent tabular-nums"
+                      className="inline-flex @[940px]:hidden items-center px-[5px] py-[1.5px] rounded-xs bg-[var(--mp-accent-soft)] text-caption font-medium text-accent tabular-nums"
                     >
                       {daysLeft ? t('handbook.daysUntil', { count: daysLeft }) : t('handbook.today')}
                     </span>
@@ -129,39 +98,31 @@ function NeighborListView({ items, owned, language, onSelect, onToggle }: Neighb
               </div>
 
               <div className="hidden @[940px]:flex items-center min-w-0">
-                <span className="mp-pill neutral !rounded-[4px] !h-6 !px-2 !text-[11.5px] truncate max-w-full">
+                <span className="mp-pill neutral !rounded-xs !h-6 !px-2 !text-caption truncate max-w-full">
                   {hobbiesText}
                 </span>
               </div>
 
               <div className="hidden @[940px]:flex items-center gap-1.5 min-w-0">
-                <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-[4px] border border-border bg-bg-canvas text-[11.5px] font-medium text-text-primary max-w-full">
+                <span className="inline-flex items-center gap-1.5 h-6 px-2 rounded-xs border border-border bg-bg-canvas text-caption font-medium text-text-primary max-w-full">
                   <HandbookItemIcon name={item.recipe.names['zh-CN']} size={16} />
                   <span className="truncate">{recipeName}</span>
                 </span>
               </div>
 
               <div className="hidden @[940px]:flex flex-col items-end gap-0.5 tabular-nums whitespace-nowrap">
-                <span className="text-[12px] font-semibold text-text-primary">{t('handbook.birthday', item.birthday)}</span>
-                <span className="text-[11px] text-text-muted">
+                <span className="text-body font-semibold text-text-primary">{t('handbook.birthday', item.birthday)}</span>
+                <span className="text-caption text-text-muted">
                   {daysLeft ? t('handbook.daysUntil', { count: daysLeft }) : t('handbook.today')}
                 </span>
               </div>
 
-              <div className="hidden @[940px]:flex items-center justify-center relative z-10">
-                <NeighborMetButton
-                  checked={isMet}
-                  label={metLabel}
-                  onToggle={() => onToggle(item.id)}
-                />
-              </div>
-
-              <div className="mt-auto pt-[9px] border-t border-border/60 flex @[940px]:hidden items-center justify-between gap-2 text-[11.5px] leading-4 text-text-muted">
+              <div className="mt-auto pt-1.5 flex @[940px]:hidden items-center justify-between gap-2 text-caption leading-4 text-text-muted">
                 <span className="inline-flex items-center gap-1.5 min-w-0 text-text-primary font-medium">
                   <HandbookItemIcon name={item.recipe.names['zh-CN']} size={16} />
                   <span className="truncate">{recipeName}</span>
                 </span>
-                <span className="mp-pill neutral !rounded-[4px] !h-6 !px-2 !text-[11px] truncate max-w-[55%]">
+                <span className="mp-pill neutral !rounded-xs !h-6 !px-2 !text-caption truncate max-w-[55%]">
                   {hobbiesText}
                 </span>
               </div>
@@ -187,44 +148,42 @@ function NeighborGridView({ items, owned, language, onSelect, onToggle }: Neighb
           <article
             key={item.id}
             data-neighbor-card={item.id}
-            className="relative @container min-w-0 rounded-[10px] border border-border bg-bg-elevated py-3.5 px-[clamp(14px,5cqi,18px)] shadow-[var(--mp-card-shadow)] hover:border-border-strong transition-colors flex flex-col gap-3"
+            className="relative @container min-w-0 mp-surface py-3.5 px-[clamp(14px,5cqi,18px)] hover:border-border-strong transition-colors flex flex-col gap-3"
           >
-            <NeighborMetButton
-              checked={isMet}
-              label={`${t('handbook.markMet')} · ${displayName}`}
-              onToggle={() => onToggle(item.id)}
-              className="absolute -top-[7px] -right-[7px] z-10"
-            />
-
             <div className="flex items-start gap-[clamp(16px,5.5cqi,20px)] min-w-0">
-              <div className="w-[72px] h-[72px] rounded-full p-1 bg-bg-panel border border-border/70 shrink-0 inline-flex items-center justify-center overflow-hidden">
+              <CollectIcon
+                checked={isMet}
+                label={`${t('handbook.markMet')} · ${displayName}`}
+                onToggle={() => onToggle(item.id)}
+                className="w-[72px] h-[72px] rounded-full p-1 bg-bg-panel border border-border/70 shrink-0 inline-flex items-center justify-center overflow-hidden"
+              >
                 <HandbookItemIcon name={item.names['zh-CN']} size={64} rounded />
-              </div>
+              </CollectIcon>
               <div className="flex-1 min-w-0 min-h-[72px] pt-[1px] flex flex-col gap-[5px]">
                 <button
                   type="button"
                   onClick={() => onSelect(item.id)}
-                  className="text-[16px] font-bold leading-[22px] text-text-primary pr-3.5 truncate text-left after:absolute after:inset-0 after:rounded-[10px]"
+                  className="text-heading font-bold text-text-primary pr-3.5 truncate text-left after:absolute after:inset-0 after:rounded-panel"
                 >
                   {displayName}
                 </button>
                 <div className="flex items-center gap-1 whitespace-nowrap overflow-hidden min-w-0">
-                  <span className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] bg-bg-panel text-[11px] leading-[15px] font-medium text-text-secondary min-w-0 truncate">
+                  <span className="mp-badge mp-badge-neutral font-medium text-text-secondary min-w-0 truncate">
                     {neighborText(item.nickname, language)}
                   </span>
-                  <span className="inline-flex items-center px-[5px] py-[1.5px] rounded-[4px] bg-bg-panel text-[11px] leading-[15px] font-medium text-text-secondary shrink-0 tabular-nums">
+                  <span className="mp-badge mp-badge-neutral font-medium text-text-secondary shrink-0 tabular-nums">
                     {t('handbook.birthday', item.birthday)}
                   </span>
                 </div>
                 <div className="flex items-center min-h-[22px]">
-                  <span className="mp-pill neutral !h-[22px] !rounded-[4px] !px-2 !text-[11px] truncate max-w-full">
+                  <span className="mp-pill neutral !h-[22px] !rounded-xs !px-2 !text-caption truncate max-w-full">
                     {hobbiesText}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="mt-auto pt-[9px] border-t border-border/60 flex items-center justify-between gap-2 text-[11.5px] leading-4 text-text-muted">
+            <div className="mt-auto pt-1.5 flex items-center justify-between gap-2 text-caption leading-4 text-text-muted">
               <span className="inline-flex items-center gap-1.5 min-w-0 text-text-primary font-medium">
                 <HandbookItemIcon name={item.recipe.names['zh-CN']} size={18} />
                 <span className="truncate">{recipeName}</span>
@@ -264,13 +223,14 @@ export function NeighborWorkbenchModal({
   onJumpToStarsea,
 }: Props) {
   const { t, i18n } = useTranslation();
-  const language = i18n.resolvedLanguage ?? i18n.language;
+  const language = uiLanguage(i18n.resolvedLanguage ?? i18n.language);
   const isPage = variant === 'page';
   const [id, setId] = useState(initialNeighborId);
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState<ProgressFilter>('all');
   const [layout, setLayout] = useState<HandbookLayout>('grid');
   const [peekRecipeId, setPeekRecipeId] = useState<string | null>(null);
+  const [peekTag, setPeekTag] = useState<{ name: string; itemCount?: number } | null>(null);
   const { owned, saveFailed, toggle, mark } = useHandbookProgress(
     'maapetit-neighbor-met-v1',
     neighborIds,
@@ -298,8 +258,9 @@ export function NeighborWorkbenchModal({
   const visible = filterNeighbors(query, mode, owned);
   const name = neighbor && handbookName(neighbor.names, language);
   const nt = (text: string) => neighborText(text, language);
-  // Player nicknames have no official Vietnamese source; show only translated ones there.
-  const playerNicknames = neighbor ? (isVietnameseLanguage(language) ? neighbor.playerNicknames.filter(hasNeighborText) : neighbor.playerNicknames).map(nt) : [];
+  const isZh = language.toLowerCase().startsWith('zh');
+  // Player nicknames have no official non-Chinese source; show only translated ones for non-zh locales.
+  const playerNicknames = neighbor ? (isZh ? neighbor.playerNicknames : neighbor.playerNicknames.filter((nick) => hasNeighborText(nick, language))).map(nt) : [];
   const recipe = neighbor && cuisineByName.get(neighbor.recipe.names['zh-CN']);
   const friend = neighbor?.friendId ? neighborById.get(neighbor.friendId) : undefined;
   const birthday = neighbor ? daysUntilBirthday(neighbor.birthday.month, neighbor.birthday.day) : 0;
@@ -309,7 +270,11 @@ export function NeighborWorkbenchModal({
       <HandbookHero
         name={name}
         icon={neighbor.names['zh-CN']}
-        caption={`${neighbor.names.en} · ${neighbor.names['zh-TW']} · ${nt(neighbor.nickname)}`}
+        caption={
+          isZh
+            ? `${neighbor.names.en} · ${neighbor.names['zh-TW']} · ${nt(neighbor.nickname)}`
+            : nt(neighbor.nickname)
+        }
       >
         <p className="text-sm">
           {neighbor.hobbies
@@ -332,27 +297,48 @@ export function NeighborWorkbenchModal({
           {(['love', 'like', 'dislike'] as const).map((kind) => (
             <div
               key={kind}
-              className="min-w-0 space-y-2 rounded-[8px] border border-border bg-bg-canvas p-3"
+              className="min-w-0 space-y-2 rounded-md border border-border bg-bg-canvas p-3"
             >
               <h4 className="text-sm font-semibold">{t(`handbook.${kind}`)}</h4>
               {neighbor.gifts[kind]?.map((gift) =>
                 gift.kind === 'tag' ? (
-                  <div
-                    key={gift.name}
-                    className="rounded-[6px] border border-border bg-bg-elevated p-2 text-xs"
-                  >
-                    <p>
-                      <strong>{nt(gift.name.replace(/^#/, ''))}</strong> ·{' '}
-                      {t('handbook.itemCount', { count: gift.itemCount ?? 0 })}
-                    </p>
-                    <div className="mt-1 flex flex-wrap gap-1">
-                      {gift.preview?.map((itemName, index) => (
-                        <span key={`${itemName}-${index}`} title={nt(itemName)}>
-                          <HandbookItemIcon name={itemName} size={24} />
+                  (() => {
+                    // 有清单的标签（本地图鉴或 BWIKI 整理）整张卡可点，弹出全部物品；没有的保持纯展示。
+                    const listed = Boolean(giftTagItems(gift.name));
+                    const content = (
+                      <>
+                        <span className="block">
+                          <strong>{nt(gift.name.replace(/^#/, ''))}</strong> ·{' '}
+                          {t('handbook.itemCount', { count: gift.itemCount ?? 0 })}
+                          {listed && <span className="text-text-secondary"> ›</span>}
                         </span>
-                      ))}
-                    </div>
-                  </div>
+                        <span className="mt-1 flex flex-wrap gap-1">
+                          {gift.preview?.map((itemName, index) => (
+                            <span key={`${itemName}-${index}`} data-mp-tooltip={nt(itemName)}>
+                              <HandbookItemIcon name={itemName} size={24} />
+                            </span>
+                          ))}
+                        </span>
+                      </>
+                    );
+                    const card = 'block w-full rounded-sm border border-border bg-bg-elevated p-2 text-left text-xs';
+                    return listed ? (
+                      <button
+                        key={gift.name}
+                        type="button"
+                        data-gift-tag={gift.name}
+                        data-mp-tooltip={t('handbook.giftTagShowAll')}
+                        onClick={() => setPeekTag(gift)}
+                        className={`${card} transition-colors hover:border-accent/60`}
+                      >
+                        {content}
+                      </button>
+                    ) : (
+                      <div key={gift.name} className={card}>
+                        {content}
+                      </div>
+                    );
+                  })()
                 ) : (
                   (() => {
                     // 礼物里本身就可能是可烹饪的料理（如外婆菜饭、竹香苹果冰），
@@ -366,7 +352,7 @@ export function NeighborWorkbenchModal({
                         onClick={giftRecipe ? () => setPeekRecipeId(giftRecipe.id) : undefined}
                       >
                         {nt(gift.name.replace(/^#/, ''))}
-                        {giftRecipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
+                        {giftRecipe ? ' ›' : ''}
                       </HandbookLink>
                     );
                   })()
@@ -375,7 +361,7 @@ export function NeighborWorkbenchModal({
             </div>
           ))}
         </div>
-        <p className="text-xs text-text-secondary">{t('handbook.giftTags')}</p>
+        <p className="text-xs text-text-secondary">{t('handbook.giftTagsOpen')}</p>
       </HandbookSection>
 
       <HandbookSection title={t('handbook.signatureRecipe')}>
@@ -383,8 +369,9 @@ export function NeighborWorkbenchModal({
           icon={neighbor.recipe.names['zh-CN']}
           onClick={recipe ? () => setPeekRecipeId(recipe.id) : undefined}
         >
-          {handbookName(neighbor.recipe.names, language)} · {neighbor.recipe.names.en}
-          {recipe ? ` · ${t('handbook.viewRecipe')} ›` : ''}
+          {handbookName(neighbor.recipe.names, language)}
+          {isZh ? ` · ${neighbor.recipe.names.en}` : ''}
+          {recipe ? ' ›' : ''}
         </HandbookLink>
       </HandbookSection>
 
@@ -405,7 +392,8 @@ export function NeighborWorkbenchModal({
         </div>
         {neighbor.bestieOutfit && (
           <HandbookLink icon={neighbor.bestieOutfit.names['zh-CN']}>
-            {handbookName(neighbor.bestieOutfit.names, language)} · {neighbor.bestieOutfit.names.en}
+            {handbookName(neighbor.bestieOutfit.names, language)}
+            {isZh ? ` · ${neighbor.bestieOutfit.names.en}` : ''}
           </HandbookLink>
         )}
       </HandbookSection>
@@ -415,7 +403,7 @@ export function NeighborWorkbenchModal({
           {neighbor.abilities.map((ability) => (
             <li
               key={ability.name}
-              className={`rounded-[8px] border p-2.5 text-sm ${ability.common ? 'border-border bg-bg-canvas' : 'border-accent/40 bg-[var(--mp-accent-soft)]'}`}
+              className={`rounded-md border p-2.5 text-sm ${ability.common ? 'border-border bg-bg-canvas' : 'border-accent/40 bg-[var(--mp-accent-soft)]'}`}
             >
               <strong>
                 Lv.{ability.level} · {nt(ability.name)}
@@ -427,7 +415,7 @@ export function NeighborWorkbenchModal({
       </HandbookSection>
 
       <HandbookSection title={t('handbook.bond')}>
-        <ul className="divide-y divide-border rounded-[8px] border border-border bg-bg-canvas">
+        <ul className="divide-y divide-border rounded-md border border-border bg-bg-canvas">
           {neighbor.bond.map(({ level, unlock }) => {
             const reward = neighbor.rewards.find((r) => r.level === level);
             return (
@@ -492,7 +480,7 @@ export function NeighborWorkbenchModal({
       onBack={!isPage && neighbor ? () => setId(null) : undefined}
       title={isPage ? t('handbook.neighbors', '友邻手册') : t('handbook.neighborsTitle')}
       saveFailed={saveFailed}
-      headerExtra={
+      context={
         isPage ? (
           <HandbookProgressPill
             label={t('handbook.met')}
@@ -507,7 +495,7 @@ export function NeighborWorkbenchModal({
         detailContent
       ) : (
         <div className="space-y-3">
-          <div className="rounded-[10px] border border-border bg-bg-elevated px-3.5 py-3 shadow-[var(--mp-card-shadow)] flex flex-wrap items-center justify-between gap-2">
+          <div className="mp-surface px-3.5 py-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
               <HandbookSearch
                 value={query}
@@ -526,27 +514,16 @@ export function NeighborWorkbenchModal({
               />
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              {visible.length > 0 && (
-                <button
-                  type="button"
-                  className="mp-btn mp-btn-sm"
-                  onClick={() =>
-                    mark(
-                      visible.map((item) => item.id),
-                      visible.some((item) => !owned.has(item.id)),
-                    )
-                  }
-                >
-                  {t(
-                    visible.every((item) => owned.has(item.id))
-                      ? 'handbook.unmarkAll'
-                      : 'handbook.markAll',
-                  )}
-                </button>
-              )}
+              <HandbookBatchMarkButton
+                ids={visible.map((item) => item.id)}
+                owned={owned}
+                onApply={mark}
+              />
               <HandbookLayoutToggle value={layout} onChange={setLayout} />
             </div>
           </div>
+
+          <CollectIconHint>{t('handbook.collectIconHint', { state: t('handbook.met') })}</CollectIconHint>
 
           {visible.length ? (
             layout === 'list' ? (
@@ -595,6 +572,7 @@ export function NeighborWorkbenchModal({
             : undefined
         }
       />
+      <GiftTagPeek tag={peekTag} label={nt} onClose={() => setPeekTag(null)} />
     </HandbookModal>
   );
 }

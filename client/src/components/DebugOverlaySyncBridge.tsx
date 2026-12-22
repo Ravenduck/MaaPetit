@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { useExplorationStore } from '@/services/explorationService';
 import { useAppStore } from '@/stores/appStore';
+import { hasAgentExploration } from '@/types/exploration';
 import { isTauri } from '@/utils/paths';
 import { loggers } from '@/utils/logger';
 
@@ -23,13 +24,17 @@ function DebugOverlayActiveBridge() {
     let disposed = false;
     const unlisteners: Array<() => void> = [];
 
-    void listen<{ position?: string; customX?: number; customY?: number }>(
+    void listen<{ desktop?: boolean; position?: string; customX?: number; customY?: number }>(
       'debug-overlay-position-changed',
       (event) => {
         if (disposed || !event.payload) return;
         const { customX, customY } = event.payload;
         if (typeof customX === 'number' && typeof customY === 'number') {
-          setDebugOverlay({
+          setDebugOverlay(event.payload.desktop ? {
+            desktopPosition: 'custom',
+            desktopCustomX: Math.round(customX),
+            desktopCustomY: Math.round(customY),
+          } : {
             position: 'custom',
             customX: Math.round(customX),
             customY: Math.round(customY),
@@ -72,6 +77,8 @@ function DebugOverlayActiveBridge() {
   }, [setDebugOverlay]);
 
   const forwardLogsFromState = useCallback((state: ReturnType<typeof useAppStore.getState>) => {
+    // The island reads push_log directly, including while its window is closed.
+    if (state.debugOverlay.island) return;
     const activeInst =
       state.instances.find((i) => i.isRunning) ??
       state.instances.find((i) => i.id === state.activeInstanceId) ??
@@ -90,6 +97,7 @@ function DebugOverlayActiveBridge() {
         if (idx >= seedStart) {
           void invoke('push_debug_overlay_ui_log', {
             entry: {
+              instance: activeInst.id,
               id: entry.id,
               ts:
                 entry.timestamp instanceof Date
@@ -115,6 +123,7 @@ function DebugOverlayActiveBridge() {
       }
       void invoke('push_debug_overlay_ui_log', {
         entry: {
+          instance: activeInst.id,
           id: entry.id,
           ts:
             entry.timestamp instanceof Date
@@ -169,9 +178,11 @@ function DebugOverlayActiveBridge() {
  * - 仅在 Windows 桌面端且调试悬浮窗开启时挂载 `DebugOverlayActiveBridge`。
  */
 export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
-  const { debugOverlay, language, backendOS, anyInstanceRunning } = useAppStore(
+  const { debugOverlay, glassTheme, language, backendOS, anyInstanceRunning } = useAppStore(
     useShallow((state) => ({
       debugOverlay: state.debugOverlay,
+      glassTheme: state.fishingOverlay.enabled && state.fishingOverlay.islandTheme !== 'system'
+        ? state.fishingOverlay.islandTheme : state.theme,
       language: state.language,
       backendOS: state.backendOS,
       anyInstanceRunning: state.instances.some((inst) => inst.isRunning),
@@ -179,7 +190,8 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
   );
 
   const explorationEnabled = useExplorationStore((state) => state.enabled);
-  const taskRunning = explorationEnabled || anyInstanceRunning;
+  const agentSelected = useAppStore((state) => hasAgentExploration(state.explorationSettings));
+  const taskRunning = anyInstanceRunning || (explorationEnabled && agentSelected);
 
   const hasActivatedRef = useRef(false);
   const isWindowsTauri = isTauri() && ready && backendOS === 'windows';
@@ -196,13 +208,20 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
     const visible =
       debugOverlay.enabled && (debugOverlay.showMode === 'always' || taskRunning);
 
+    const desktop = !!debugOverlay.island && debugOverlay.placementMode === 'desktop';
     void invoke('sync_debug_overlay', {
       options: {
         enabled: debugOverlay.enabled,
         visible,
-        position: debugOverlay.position,
-        customX: debugOverlay.customX ?? null,
-        customY: debugOverlay.customY ?? null,
+        island: !!debugOverlay.island,
+        glassTheme: glassTheme === 'system'
+          ? (window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
+          : glassTheme,
+        islandMode: debugOverlay.islandMode,
+        desktop,
+        position: desktop ? debugOverlay.desktopPosition ?? 'top-center' : debugOverlay.position,
+        customX: (desktop ? debugOverlay.desktopCustomX : debugOverlay.customX) ?? null,
+        customY: (desktop ? debugOverlay.desktopCustomY : debugOverlay.customY) ?? null,
         collapsed: debugOverlay.collapsed,
         antiCapture: debugOverlay.antiCapture,
         clickThroughLocked: debugOverlay.clickThroughLocked,
@@ -216,7 +235,7 @@ export function DebugOverlaySyncBridge({ ready }: { ready: boolean }) {
     }).catch((err) => {
       loggers.app.warn('同步调试悬浮窗失败:', err);
     });
-  }, [isWindowsTauri, debugOverlay, taskRunning, language]);
+  }, [isWindowsTauri, debugOverlay, taskRunning, language, glassTheme]);
 
-  return isWindowsTauri && debugOverlay.enabled ? <DebugOverlayActiveBridge /> : null;
+  return isWindowsTauri && debugOverlay.enabled ? <DebugOverlayActiveBridge key={debugOverlay.island ? 'island' : 'classic'} /> : null;
 }

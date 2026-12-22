@@ -1,11 +1,13 @@
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { handbookName } from '@/utils/handbook';
-import { flowerGuide, flowerIsletName, getFlowerDetails, localizeFlowerText, readsFlowerDataText } from '@/utils/handbookFlowers';
+import { flowerGuide, flowerIsletName, getFlowerDetails, localizeFlowerText, readsFlowerDataText, shopSeedName } from '@/utils/handbookFlowers';
 import { neighborById } from '@/utils/handbookNeighbors';
 import {
-  getFamilyName, getFamilyRecipes, getFlowerDisplayName, getFlowerIconName, WATER_BONUS_INFO,
+  flowerRoutes, trialRecipe, getFlowerIconName, WATER_BONUS_INFO,
   type FlowerFamilyId, type FlowerColorId, type FlowerRecipe,
 } from '@/utils/flowerHybrid';
+import { getFamilyName, getFlowerDisplayName } from '@/utils/flowerLabels';
 import { HandbookHero, HandbookLink, HandbookSection, handbookControl } from './HandbookUI';
 
 export function FlowerFormula({ recipe, onFlower }: { recipe: FlowerRecipe; onFlower: (color: FlowerColorId) => void }) {
@@ -31,20 +33,22 @@ interface Props {
   onToggle: () => void;
   onFlower: (color: FlowerColorId) => void;
   onSimulate: (recipe: FlowerRecipe) => void;
+  renderHairDye?: (sourceId: string) => ReactNode;
   onNeighbor?: (id: string) => void;
   onStarsea?: (id: string) => void;
 }
 
-export function FlowerHandbookDetail({ family, color, owned, onToggle, onFlower, onSimulate, onNeighbor, onStarsea }: Props) {
+export function FlowerHandbookDetail({ family, color, owned, onToggle, onFlower, onSimulate, renderHairDye, onNeighbor, onStarsea }: Props) {
   const { t, i18n } = useTranslation();
   const details = getFlowerDetails(family, color);
-  const familyRecipes = getFamilyRecipes(family);
+  const familyRecipes = flowerRoutes(family);
   const recipes = familyRecipes.filter((recipe) => recipe.result === color);
   const downstream = familyRecipes.filter((recipe) => recipe.parentA === color || recipe.parentB === color);
   // Descriptions, DIY items, rule notes and guide entries only exist in Chinese.
   const readsChinese = readsFlowerDataText(i18n.language);
   const text = (value: string) => localizeFlowerText(value, t, i18n.language);
   const seedSources = (details?.seed?.sources ?? []).map(text).filter((value): value is string => !!value);
+  const shopFlower = !!shopSeedName(family, color);
   return (
     <div className="space-y-4">
       <HandbookHero name={getFlowerDisplayName(family, color)} icon={getFlowerIconName(family, color)} caption={getFamilyName(family)}>
@@ -58,18 +62,20 @@ export function FlowerHandbookDetail({ family, color, owned, onToggle, onFlower,
         {details?.seed?.shops?.map((shop) => <p key={shop.name} className="text-sm">
           {[text(shop.name), [shop.prices.join(' / '), text(shop.currency)].filter(Boolean).join(' ')].filter(Boolean).join(' · ')}
         </p>)}
+        {shopFlower && <p className="text-xs text-text-secondary">{t('flowerWorkbench.shopUnlimited')}</p>}
         {seedSources.map((source) => <p key={source} className="text-sm">{source}</p>)}
         {details?.acquisition.length ? <div className="flex flex-wrap gap-2">
           {details.acquisition.map((islet) => <HandbookLink key={islet.id} onClick={onStarsea && (() => onStarsea(islet.id))}>{flowerIsletName(islet, i18n.language)} ›</HandbookLink>)}
         </div> : null}
         {recipes.map((recipe) => <div key={recipe.id} className="flex flex-wrap items-center gap-2">
+          {!!trialRecipe(recipe.id) && <span className="text-warning">{t('flowerWorkbench.trialOnly')}</span>}
           <FlowerFormula recipe={recipe} onFlower={onFlower} />
           <button type="button" className={handbookControl} onClick={() => onSimulate(recipe)}>{t('handbook.useLayout')}</button>
         </div>)}
         {details?.ruleMeta.map((rule, index) => <p key={index} className="text-xs text-text-secondary">
           {rule.parents === null ? t('handbook.pendingFormula') : [
             rule.confidence === 'candidate' && t('handbook.candidateFormula'),
-            readsChinese && rule.sources?.join(' · '),
+            rule.sources?.map(text).filter(Boolean).join(' · '),
             readsChinese && rule.dispute,
             readsChinese && rule.alternatives?.map((parents) => parents.join(' + ')).join(' / '),
           ].filter(Boolean).join(' · ')}
@@ -102,10 +108,15 @@ export function FlowerHandbookDetail({ family, color, owned, onToggle, onFlower,
           </div>;
         })}
         {readsChinese && details?.uses.diy.length ? <p className="text-sm">DIY · {details.uses.diy.join(' · ')}</p> : null}
-        <p className="text-sm text-text-secondary">{t('handbook.hairDye')}</p>
+        {(details && renderHairDye?.(details.sourceId)) ?? (
+          <p className="text-sm text-text-secondary">{t('handbook.hairDye')}</p>
+        )}
       </HandbookSection>
       {downstream.length > 0 && <HandbookSection title={t('handbook.downstream')}>
-        {downstream.map((recipe) => <FlowerFormula key={recipe.id} recipe={recipe} onFlower={onFlower} />)}
+        {downstream.map((recipe) => <div key={recipe.id} className="flex flex-wrap items-center gap-2">
+          {!!trialRecipe(recipe.id) && <span className="text-warning">{t('flowerWorkbench.trialOnly')}</span>}
+          <FlowerFormula recipe={recipe} onFlower={onFlower} />
+        </div>)}
       </HandbookSection>}
     </div>
   );

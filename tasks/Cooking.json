@@ -213,6 +213,42 @@
         }
       ]
     },
+    "AutoCook_Scope": {
+      "type": "select",
+      "label": "$option.AutoCook_Scope.label",
+      "description": "$option.AutoCook_Scope.description",
+      "default_case": "selected",
+      "cases": [
+        {
+          "name": "selected",
+          "label": "$option.AutoCook_Scope.case.selected",
+          "option": [
+            "AutoCook_MaxRounds"
+          ],
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "plan": ""
+              }
+            }
+          }
+        },
+        {
+          "name": "plan",
+          "label": "$option.AutoCook_Scope.case.plan",
+          "option": [
+            "AutoCook_Plan",
+            "AutoCook_MaxStars",
+            "AutoCook_Reserve"
+          ],
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {}
+            }
+          }
+        }
+      ]
+    },
     "AutoCook_MaxQuality": {
       "type": "select",
       "label": "$option.AutoCook_MaxQuality.label",
@@ -352,6 +388,184 @@
             "MaaPetit_AutoCook": {
               "custom_action_param": {
                 "max_rounds": 50
+              }
+            }
+          }
+        },
+        {
+          "name": "custom",
+          "label": "$option.AutoCook_MaxRounds.case.custom",
+          "option": ["AutoCook_CustomRounds"]
+        },
+        {
+          "name": "portions",
+          "label": "$option.AutoCook_MaxRounds.case.portions",
+          "option": [
+            "AutoCook_SelectedPortions"
+          ],
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "max_rounds": 0
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoCook_CustomRounds": {
+      "type": "input",
+      "label": "$option.AutoCook_CustomRounds.label",
+      "description": "$option.AutoCook_CustomRounds.description",
+      "min_filled": 1,
+      "min_filled_msg": "$option.AutoCook_CustomRounds.input.rounds.pattern_msg",
+      "inputs": [
+        {
+          "name": "rounds",
+          "label": "$option.AutoCook_CustomRounds.label",
+          "default": "1",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "$option.AutoCook_CustomRounds.input.rounds.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoCook": { "custom_action_param": { "max_rounds": "{rounds}" } }
+      }
+    },
+    "AutoCook_SelectedPortions": {
+      "type": "input",
+      "label": "$option.AutoCook_SelectedPortions.label",
+      "description": "$option.AutoCook_SelectedPortions.description",
+      "min_filled": 1,
+      "min_filled_msg": "$option.AutoCook_SelectedPortions.input.portions.pattern_msg",
+      "inputs": [
+        {
+          "name": "portions",
+          "label": "$option.AutoCook_SelectedPortions.label",
+          "default": "5",
+          "pipeline_type": "int",
+          "verify": "^[1-9][0-9]{0,2}$",
+          "pattern_msg": "$option.AutoCook_SelectedPortions.input.portions.pattern_msg"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoCook": {
+          "custom_action_param": {
+            "max_portions": "{portions}"
+          }
+        }
+      }
+    },
+    "AutoCook_Plan": {
+      "type": "input",
+      "label": "$option.AutoCook_Plan.label",
+      "description": "$option.AutoCook_Plan.description",
+      "inputs": [
+        {
+          "name": "plan",
+          "input_type": "cooking_plan",
+          "label": "$option.AutoCook_Plan.label",
+          "default": "[]",
+          "pipeline_type": "string",
+          "pattern_msg": "$option.AutoCook_Plan.error"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoCook": {
+          "custom_action_param": {
+            "plan": "{plan}"
+          }
+        }
+      }
+    },
+    "AutoCook_MaxStars": {
+      "type": "select",
+      "label": "$option.AutoCook_MaxStars.label",
+      "description": "$option.AutoCook_MaxStars.description",
+      "default_case": "3",
+      "cases": [
+        {
+          "name": "1",
+          "label": "$option.AutoCook_MaxStars.case.1",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "max_stars": 1
+              }
+            }
+          }
+        },
+        {
+          "name": "2",
+          "label": "$option.AutoCook_MaxStars.case.2",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "max_stars": 2
+              }
+            }
+          }
+        },
+        {
+          "name": "3",
+          "label": "$option.AutoCook_MaxStars.case.3",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "max_stars": 3
+              }
+            }
+          }
+        }
+      ]
+    },
+    "AutoCook_Reserve": {
+      "type": "input",
+      "label": "$option.AutoCook_Reserve.label",
+      "description": "$option.AutoCook_Reserve.description",
+      "inputs": [
+        {
+          "name": "reserve",
+          "input_type": "cooking_reserve",
+          "label": "$option.AutoCook_Reserve.label",
+          "default": "{}",
+          "pipeline_type": "string",
+          "pattern_msg": "$option.AutoCook_Reserve.error"
+        }
+      ],
+      "pipeline_override": {
+        "MaaPetit_AutoCook": {
+          "custom_action_param": {
+            "reserve": "{reserve}"
+          }
+        }
+      }
+    },
+    "AutoCook_StopWhenFull": {
+      "type": "switch",
+      "label": "$option.AutoCook_StopWhenFull.label",
+      "description": "$option.AutoCook_StopWhenFull.description",
+      "default_case": "No",
+      "cases": [
+        {
+          "name": "Yes",
+          "label": "$option.common.on",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "stop_when_daily_full": true
+              }
+            }
+          }
+        },
+        {
+          "name": "No",
+          "label": "$option.common.off",
+          "pipeline_override": {
+            "MaaPetit_AutoCook": {
+              "custom_action_param": {
+                "stop_when_daily_full": false
               }
             }
           }
@@ -603,9 +817,10 @@
         "petit_macos"
       ],
       "option": [
+        "AutoCook_Scope",
         "AutoCook_MaxQuality",
         "AutoCook_MaxBatch",
-        "AutoCook_MaxRounds",
+        "AutoCook_StopWhenFull",
         "AutoCook_MiracleFeastScreenshot"
       ]
     },
@@ -639,6 +854,38 @@
       "option": [
         "ShopBuy_Items",
         "ShopBuy_Loops"
+      ]
+    },
+    {
+      "name": "cooking_inventory_scan_next",
+      "label": "$task.cooking_inventory_scan_next.label",
+      "description": "$task.cooking_inventory_scan_next.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CookingInventoryScanNext",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
+      ]
+    },
+    {
+      "name": "cooking_recipe_scan_next",
+      "label": "$task.cooking_recipe_scan_next.label",
+      "description": "$task.cooking_recipe_scan_next.description",
+      "group": [
+        "experimental"
+      ],
+      "default_check": false,
+      "entry": "MaaPetit_CookingRecipeScanNext",
+      "controller": [
+        "petit_windows",
+        "petit_linux_gamescope",
+        "petit_linux_portal",
+        "petit_macos"
       ]
     }
   ]

@@ -7,6 +7,7 @@ export function ConfirmDialog({
   title,
   message,
   children,
+  footerStart,
   confirmText,
   secondaryConfirmText,
   cancelText,
@@ -15,6 +16,7 @@ export function ConfirmDialog({
   confirmOnEnter = true,
   secondaryConfirmDisabled,
   secondaryDestructive,
+  layerClassName = 'z-[155]',
   onConfirm,
   onSecondaryConfirm,
   onCancel,
@@ -23,6 +25,8 @@ export function ConfirmDialog({
   title: string;
   message?: string;
   children?: ReactNode;
+  /** 放在按钮同一行左侧的内容，比如「不再提示」复选框 */
+  footerStart?: ReactNode;
   confirmText: string;
   secondaryConfirmText?: string;
   cancelText: string;
@@ -31,6 +35,8 @@ export function ConfirmDialog({
   confirmOnEnter?: boolean;
   secondaryConfirmDisabled?: boolean;
   secondaryDestructive?: boolean;
+  /** 叠放层级；默认压在工作台弹窗(130)和 DialogFrame(150)之上，从更高的浮层里打开时要更高 */
+  layerClassName?: string;
   onConfirm: () => void;
   onSecondaryConfirm?: () => void;
   onCancel: () => void;
@@ -51,6 +57,10 @@ export function ConfirmDialog({
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Enter' || !isTopModal()) return;
+      if (e.repeat || panelRef.current?.dataset?.mpEntering) {
+        e.preventDefault();
+        return;
+      }
 
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName;
@@ -87,7 +97,7 @@ export function ConfirmDialog({
     <ModalPortal>
       <div
         data-mp-blocking-modal="true"
-        className="fixed inset-x-0 bottom-0 top-[var(--mp-titlebar-height,0px)] z-[155] flex items-center justify-center p-4"
+        className={clsx('fixed inset-x-0 bottom-0 top-[var(--mp-titlebar-height,0px)] flex items-center justify-center p-4', layerClassName)}
         style={{ backgroundColor: 'var(--color-backdrop, rgba(15, 23, 42, 0.36))' }}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) onCancel();
@@ -96,6 +106,7 @@ export function ConfirmDialog({
         <div
           ref={panelRef}
           role="dialog"
+          data-mp-expand=""
           aria-modal="true"
           aria-label={title}
           style={{ '--mp-dialog-width': '400px' } as React.CSSProperties}
@@ -103,13 +114,14 @@ export function ConfirmDialog({
           onMouseDown={(event) => event.stopPropagation()}
         >
           <div className="px-5 pt-4 pb-3 border-b border-border flex-shrink-0">
-            <h3 className="text-[15px] font-semibold text-text-primary">{title}</h3>
+            <h3 className="text-heading font-semibold text-text-primary">{title}</h3>
             {message && <p className="mt-1.5 text-sm text-text-secondary leading-5">{message}</p>}
           </div>
 
           {children && <div className="px-5 py-4 overflow-auto flex-1 min-h-0">{children}</div>}
 
-          <div className="px-5 py-3 flex justify-end gap-2 border-t border-border bg-bg-panel/60 flex-shrink-0">
+          <div className="px-5 py-3 flex items-center justify-end gap-2 border-t border-border bg-bg-panel/60 flex-shrink-0">
+            {footerStart && <div className="mr-auto min-w-0">{footerStart}</div>}
             <button
               type="button"
               onClick={onCancel}

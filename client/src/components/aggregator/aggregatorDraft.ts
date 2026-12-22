@@ -1,4 +1,4 @@
-import type { AggregatorChannel, AggregatorIdentity } from '@/types/aggregator';
+import type { AggregatorChannel, AggregatorIdentity } from '@/market/contract';
 import { normalizeStarCode } from '@/services/aggregatorService';
 import { DEFAULT_VEGETABLE_CROPS, FEATURED_FLOWER_TYPES, type VegetableRowInput } from './aggregatorUtils';
 
@@ -102,7 +102,7 @@ export function resolvePublishDraftIdentity(draft: PublishDraft | null, savedIde
 }
 
 /** Count successful vegetable rows once; only unsent rows remain editable/retryable. */
-export function retainUnsentVegetableRows(rows: readonly VegetableRowInput[], completed: number): VegetableRowInput[] {
+export function retainUnsentVegetableRows<T extends VegetableRowInput>(rows: readonly T[], completed: number): T[] {
   return rows.slice(Math.max(0, Math.min(rows.length, Math.trunc(completed))));
 }
 

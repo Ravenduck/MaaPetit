@@ -1,20 +1,18 @@
-import { isChannelConfigured } from '@/notifications/channel';
 import type {
   AppSettings,
   ExternalNotificationConfig,
   ExternalNotificationSettings,
 } from '@/types/config';
 import { defaultExternalNotificationSettings } from '@/types/config';
-import { generateId } from '@/stores/helpers';
 import { decryptSecret } from '@/utils/secretCrypto';
-import { isChannelLocked, makeLegacyChannelId, type LockedSecretEntry } from '@/utils/lockedSecrets';
+import { explicitChannelId, makeLegacyChannelId, parseLegacyChannelIndex, storedChannelId, type LockedSecretEntry } from '@/utils/lockedSecrets';
 
 /**
  * 外部通知配置的加载 / 持久化转换。
  *
  * 本模块只读取旧版 enc:v1:。配置服务在桌面 IPC 边界统一加解密 enc:v2:。
  *
- * 旧版 GET 通知直接丢弃。仅为 Custom Webhook 和 QQ 机器人读取旧密文。
+ * 旧版 GET 通知直接丢弃。为 Custom Webhook、QQ 机器人和 Server酱 Max 读取旧密文。
  * - 带 `enc:v1:` 前缀但解密失败的字段：不静默清空，保留前缀后的原始串供用户在设置页
  *   看到并修复，同时记警告日志。
  */
@@ -49,6 +47,10 @@ function mapConfigFields(
     case 'qqBot':
       // 只有 ClientSecret 是凭据；AppID 与 openid 是公开标识，明文保存
       return { ...config, appSecret: map(config.appSecret) };
+    case 'telegram':
+      return { ...config, botToken: map(config.botToken), chatId: map(config.chatId), messageThreadId: map(config.messageThreadId) };
+    case 'serverChanMax':
+      return { ...config, sendKey: map(config.sendKey) };
   }
 }
 
@@ -75,21 +77,24 @@ export function withFieldDefaults(config: ExternalNotificationConfig): ExternalN
         appSecret: asString(config.appSecret),
         userOpenid: asString(config.userOpenid),
       };
+    case 'telegram': {
+      // A malformed optional topic must never turn a targeted send into a chat-wide send.
+      const validTopic = config.messageThreadId === undefined || typeof config.messageThreadId === 'string';
+      return {
+        id, type: config.type, enabled: validTopic && enabled === true,
+        botToken: asString(config.botToken), chatId: validTopic ? asString(config.chatId) : '',
+        messageThreadId: asString(config.messageThreadId),
+      };
+    }
+    case 'serverChanMax':
+      return { ...common, type: config.type, sendKey: asString(config.sendKey) };
   }
-}
-
-/** Channels eligible for user initiated reminders and other direct notifications. */
-export function getConfiguredExternalNotificationConfigs(
-  settings: ExternalNotificationSettings,
-): ExternalNotificationConfig[] {
-  if (!settings.delivery.enable) return [];
-  return settings.configs.filter(config => config.enabled !== false && isChannelConfigured(config));
 }
 
 function normalizeSettings(
   raw: ExternalNotificationSettings | undefined,
   map: (value: string) => string,
-  lockedSecrets: readonly LockedSecretEntry[] = [],
+  loading = false,
 ): ExternalNotificationSettings {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -106,20 +111,13 @@ function normalizeSettings(
           ({ c }) =>
             !!c &&
             typeof c === 'object' &&
-            (c.type === 'customWebhook' || c.type === 'qqBot'),
+            (c.type === 'customWebhook' || c.type === 'qqBot' || c.type === 'serverChanMax' || c.type === 'telegram'),
         )
         .map(({ c, rawIndex }) => {
           const hasId = typeof c.id === 'string' && c.id.length > 0;
-          let resolvedId: string;
-          if (hasId) {
-            resolvedId = c.id;
-          } else if (isChannelLocked(lockedSecrets, '', rawIndex)) {
-            // 缺失 id 且处于锁定态的旧渠道分配确定性合成键，既避免删除前序渠道时下标漂移，
-            // 又可在 Rust 保存回填时还原为空串以维持原 AAD（notification::field）。
-            resolvedId = makeLegacyChannelId(rawIndex);
-          } else {
-            resolvedId = generateId();
-          }
+          const resolvedId = hasId
+            ? (loading ? explicitChannelId(c.id) : c.id)
+            : makeLegacyChannelId(rawIndex);
           return mapConfigFields(
             withFieldDefaults({
               ...c,
@@ -129,15 +127,29 @@ function normalizeSettings(
           );
         })
     : [];
+  const defaults = defaultExternalNotificationSettings.delivery;
+  type Switch = { [K in keyof typeof defaults]: typeof defaults[K] extends boolean ? K : never }[keyof typeof defaults];
+  function flag(key: Switch): boolean {
+    const value = raw?.delivery?.[key];
+    if (typeof value === 'boolean') return value;
+    if (key === 'botCommands' && typeof raw?.delivery?.qqCommands === 'boolean') return raw.delivery.qqCommands;
+    return defaults[key];
+  }
   return {
     delivery: {
-      enable: configs.length === 0 && raw.configs?.length ? false : raw.delivery?.enable ?? false,
-      sendWhenComplete: raw.delivery?.sendWhenComplete ?? true,
-      sendWhenError: raw.delivery?.sendWhenError ?? true,
-      sendWhenStopped: raw.delivery?.sendWhenStopped === true,
-      sendOnRadiantCatch: raw.delivery?.sendOnRadiantCatch !== false,
+      // Host-masked slots carry no editable channel, but runtime targets
+      // still share this switch. Retired or malformed entries stay disabled.
+      enable: configs.length === 0 && Array.isArray(raw.configs) && raw.configs.some(c => c !== null)
+        ? false : flag('enable'),
+      sendWhenComplete: flag('sendWhenComplete'),
+      sendWhenError: flag('sendWhenError'),
+      sendWhenStopped: flag('sendWhenStopped'),
+      radiantWhale: flag('radiantWhale'),
+      sendOnRadiantCatch: flag('sendOnRadiantCatch'),
+      botCommands: flag('botCommands'),
+      botControl: flag('botControl'),
       detailLevel: raw.delivery?.detailLevel === 'compact' ? 'compact' : 'detailed',
-      includeFishingStats: raw.delivery?.includeFishingStats !== false,
+      includeFishingStats: flag('includeFishingStats'),
     },
     configs,
   };
@@ -146,20 +158,44 @@ function normalizeSettings(
 export function loadExternalNotificationSettings(
   settings: AppSettings,
   projectName?: string,
-  lockedSecrets: readonly LockedSecretEntry[] = [],
+  _lockedSecrets: readonly LockedSecretEntry[] = [],
 ): ExternalNotificationSettings {
   const raw = settings.externalNotification;
   if (raw?.configs !== undefined && !Array.isArray(raw.configs)) {
     console.warn('[notification] externalNotification 配置结构损坏，已关闭外部通知');
     return normalizeSettings(undefined, (v) => v);
   }
-  return normalizeSettings(raw, (v) => decryptField(v, projectName), lockedSecrets);
+  return normalizeSettings(raw, (v) => decryptField(v, projectName), true);
+}
+
+/** Update only the snapshot acknowledged by the host. The live form may have changed in flight. */
+export function reconcileLegacyChannelSlots(
+  uploaded: ExternalNotificationConfig[],
+  slots?: readonly number[],
+): Map<string, string> {
+  const remap = new Map<string, string>();
+  for (const [index, channel] of uploaded.entries()) {
+    if (!('legacyChannelIndex' in channel) || typeof channel.legacyChannelIndex !== 'number') continue;
+    // Older hosts and lists without gaps persist the submitted order.
+    const slot = slots?.[index] ?? index;
+    if (slot === channel.legacyChannelIndex) continue;
+    remap.set(makeLegacyChannelId(channel.legacyChannelIndex), makeLegacyChannelId(slot));
+    channel.legacyChannelIndex = slot;
+  }
+  return remap;
 }
 
 /** 生成内存快照。写文件前由 configService 调用 Rust 加密。 */
 export function serializeExternalNotificationSettings(
   settings: ExternalNotificationSettings,
-  lockedSecrets: readonly LockedSecretEntry[] = [],
+  _lockedSecrets: readonly LockedSecretEntry[] = [],
 ): ExternalNotificationSettings {
-  return normalizeSettings(settings, (v) => v, lockedSecrets);
+  const result = normalizeSettings(settings, (v) => v);
+  result.configs = result.configs.map(config => {
+    const index = parseLegacyChannelIndex(config.id);
+    // The original slot is needed only to recover degraded-view secrets.
+    if (index !== undefined) return { ...config, id: '', legacyChannelIndex: index };
+    return { ...config, id: storedChannelId(config.id) };
+  });
+  return result;
 }

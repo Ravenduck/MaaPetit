@@ -49,6 +49,7 @@ class TimeBudget:
         self._buckets: dict[str, float] = {}
         self._counts: dict[str, int] = {}
         self._samples: dict[str, list[float]] = {}
+        self._rng: random.Random | None = None
         self._depth: dict[str, int] = {}
         self._entered_at: dict[str, float] = {}
 
@@ -65,12 +66,17 @@ class TimeBudget:
         else:
             # Reservoir sampling keeps O(1) memory while representing the whole run,
             # not just the cold-start first 256 calls.
-            j = random.randrange(self._counts[name])
+            if self._rng is None:
+                self._rng = random.Random()
+            j = self._rng.randrange(self._counts[name])
             if j < 256:
                 samples[j] = float(seconds)
 
     def count(self, name: str) -> int:
         return self._counts.get(name, 0)
+
+    def increment_count(self, name: str, delta: int = 1) -> None:
+        self._counts[name] = self._counts.get(name, 0) + int(delta)
 
     def percentile(self, name: str, pct: float) -> float:
         samples = sorted(self._samples.get(name, ()))
@@ -153,6 +159,13 @@ def timed(name: str) -> Generator[None]:
         yield
     finally:
         budget.exit(name)
+
+
+def count_event(name: str, delta: int = 1) -> None:
+    """Increment an event counter on the active time budget, if any."""
+    budget = _BUDGET.get()
+    if budget is not None:
+        budget.increment_count(name, delta)
 
 
 def timed_fn(name: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:

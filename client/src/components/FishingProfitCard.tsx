@@ -1,7 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import clsx from 'clsx';
 import { Coins, PieChart, RotateCcw, SlidersHorizontal, Soup } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { uiLanguage } from '@/i18n';
 import {
   DEFAULT_FISHING_PROFIT_SETTINGS,
   DEFAULT_STAR_WEIGHTS,
@@ -16,7 +17,7 @@ import {
   type SoupProficiencyTier,
   type SoupScope,
 } from '@/utils/fishingProfit';
-import { Segmented } from './ui/FeaturePage';
+import { Segmented } from './ui/Segmented';
 
 export interface FishingProfitCardProps {
   title: string;
@@ -40,10 +41,19 @@ export function FishingProfitCard({
   className,
 }: FishingProfitCardProps) {
   const { t, i18n } = useTranslation();
-  const lang = i18n.language || 'zh-CN';
+  const lang = uiLanguage(i18n.language);
   const num = (val: number) => val.toLocaleString(lang);
   const T = (key: string, vars?: Record<string, unknown>) => t(`stats.fishing.profitCard.${key}`, vars);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [customMultDraft, setCustomMultDraft] = useState(() => String(settings.customSoupMultiplier));
+  const lastCustomMultRef = useRef(settings.customSoupMultiplier);
+
+  useEffect(() => {
+    if (settings.customSoupMultiplier !== lastCustomMultRef.current) {
+      lastCustomMultRef.current = settings.customSoupMultiplier;
+      setCustomMultDraft(String(settings.customSoupMultiplier));
+    }
+  }, [settings.customSoupMultiplier]);
 
   const normalized = normalizeStarWeights(settings.starWeights);
   const pct1 = Math.round(normalized.p1 * 100);
@@ -71,21 +81,48 @@ export function FishingProfitCard({
 
   const handleTierChange = (tier: SoupProficiencyTier) => {
     const preset = SOUP_PROFICIENCY_TIERS.find((item) => item.id === tier);
+    const nextMult = preset ? preset.multiplier : settings.customSoupMultiplier;
+    lastCustomMultRef.current = nextMult;
+    setCustomMultDraft(String(nextMult));
     onChangeSettings({
       ...settings,
       soupTier: tier,
-      customSoupMultiplier: preset ? preset.multiplier : settings.customSoupMultiplier,
+      customSoupMultiplier: nextMult,
     });
   };
 
   const handleCustomMultChange = (raw: string) => {
-    const parsed = Number(raw);
-    const clamped = Number.isFinite(parsed) ? Math.min(5, Math.max(1, parsed)) : 1.2;
+    setCustomMultDraft(raw);
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 5) return;
+    if (settings.soupTier === 'custom' && parsed === settings.customSoupMultiplier) return;
+    lastCustomMultRef.current = parsed;
     onChangeSettings({
       ...settings,
       soupTier: 'custom',
-      customSoupMultiplier: clamped,
+      customSoupMultiplier: parsed,
     });
+  };
+
+  const commitCustomMult = () => {
+    const trimmed = customMultDraft.trim();
+    const parsed = Number(trimmed);
+    if (!trimmed || !Number.isFinite(parsed)) {
+      setCustomMultDraft(String(settings.customSoupMultiplier));
+      return;
+    }
+    const clamped = Math.min(5, Math.max(1, parsed));
+    setCustomMultDraft(String(clamped));
+    if (clamped !== settings.customSoupMultiplier) {
+      lastCustomMultRef.current = clamped;
+      onChangeSettings({
+        ...settings,
+        soupTier: 'custom',
+        customSoupMultiplier: clamped,
+      });
+    }
   };
 
   const handleScopeChange = (soupScope: SoupScope) => {
@@ -97,6 +134,9 @@ export function FishingProfitCard({
   };
 
   const handleReset = () => {
+    const nextMult = DEFAULT_FISHING_PROFIT_SETTINGS.customSoupMultiplier;
+    lastCustomMultRef.current = nextMult;
+    setCustomMultDraft(String(nextMult));
     onChangeSettings({
       ...DEFAULT_FISHING_PROFIT_SETTINGS,
       starWeights: { ...DEFAULT_STAR_WEIGHTS },
@@ -135,7 +175,7 @@ export function FishingProfitCard({
           <div className="rounded-xl border border-border bg-bg-canvas p-3.5 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border">
               <span className="font-semibold text-text-primary">{T('settingsTitle')}</span>
-              <button type="button" onClick={handleReset} className="mp-btn mp-btn-sm mp-btn-ghost !h-7 !px-2 !text-xs">
+              <button type="button" onClick={handleReset} className="mp-btn mp-btn-xs mp-btn-ghost">
                 <RotateCcw className="h-3 w-3" />
                 <span>{T('reset')}</span>
               </button>
@@ -169,7 +209,7 @@ export function FishingProfitCard({
                           })
                         }
                         className={clsx(
-                          'h-6 rounded-[4px] border px-2 text-xs tabular-nums transition-colors',
+                          'h-6 rounded-xs border px-2 text-xs tabular-nums transition-colors',
                           active
                             ? 'border-accent bg-[var(--mp-accent-soft)] font-semibold text-accent'
                             : 'border-border bg-bg-elevated text-text-secondary hover:border-border-strong hover:text-text-primary',
@@ -191,7 +231,7 @@ export function FishingProfitCard({
                 ).map(([key, label]) => (
                   <label
                     key={key}
-                    className="flex items-center justify-between gap-2 rounded-[6px] border border-border bg-bg-elevated px-2.5 py-1.5"
+                    className="flex items-center justify-between gap-2 rounded-sm border border-border bg-bg-elevated px-2.5 py-1.5"
                   >
                     <span className="text-text-secondary">{label}</span>
                     <input
@@ -202,7 +242,7 @@ export function FishingProfitCard({
                       aria-label={label}
                       value={settings.starWeights[key]}
                       onChange={(e) => updateWeights(key, e.target.value)}
-                      className="w-14 h-6 rounded-[4px] border border-border-strong bg-bg-canvas px-1.5 text-right text-xs tabular-nums text-text-primary outline-none focus:border-accent"
+                      className="w-14 h-6 rounded-xs border border-border-strong bg-bg-canvas px-1.5 text-right text-xs tabular-nums text-text-primary mp-field"
                     />
                   </label>
                 ))}
@@ -228,7 +268,7 @@ export function FishingProfitCard({
                 </div>
                 <label
                   className={clsx(
-                    'inline-flex h-8 items-center gap-1.5 rounded-[8px] border px-2.5 text-xs tabular-nums',
+                    'inline-flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-xs tabular-nums',
                     settings.soupTier === 'custom'
                       ? 'border-accent bg-[var(--mp-accent-soft)] text-accent font-semibold'
                       : 'border-border-strong bg-bg-elevated text-text-secondary',
@@ -236,14 +276,19 @@ export function FishingProfitCard({
                 >
                   <span>{T('customMultiplier')}</span>
                   <input
-                    type="number"
-                    min={1}
-                    max={5}
-                    step={0.05}
+                    type="text"
+                    inputMode="decimal"
                     aria-label={T('customMultiplierAria')}
-                    value={settings.customSoupMultiplier}
+                    value={customMultDraft}
                     onChange={(e) => handleCustomMultChange(e.target.value)}
-                    className="w-14 h-6 rounded-[4px] border border-border-strong bg-bg-canvas px-1.5 text-right text-xs font-normal tabular-nums text-text-primary outline-none focus:border-accent"
+                    onBlur={commitCustomMult}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitCustomMult();
+                      }
+                    }}
+                    className="w-14 h-6 rounded-xs border border-border-strong bg-bg-canvas px-1.5 text-right text-xs font-normal tabular-nums text-text-primary mp-field"
                   />
                 </label>
               </div>
@@ -254,14 +299,15 @@ export function FishingProfitCard({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-text-secondary">{T('scopeTitle')}</span>
                 <Segmented
-                  label={T('scopeAria')}
+                  semantic="toggle"
+                  ariaLabel={T('scopeAria')}
                   className="max-w-full flex-wrap"
                   value={settings.soupScope}
                   onChange={handleScopeChange}
                   options={
                     [
-                      ['normal_only', T('scopeNormalOnlyLong')],
-                      ['all_eligible', T('scopeAll')],
+                      { value: 'normal_only', label: T('scopeNormalOnlyLong') },
+                      { value: 'all_eligible', label: T('scopeAll') },
                     ] as const
                   }
                 />
@@ -269,13 +315,14 @@ export function FishingProfitCard({
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-text-secondary">{T('radiantTitle')}</span>
                 <Segmented
-                  label={T('radiantAria')}
+                  semantic="toggle"
+                  ariaLabel={T('radiantAria')}
                   value={settings.radiantPolicy}
                   onChange={handleRadiantPolicyChange}
                   options={
                     [
-                      ['keep', T('radiantKeep')],
-                      ['sell_star3', T('radiantSell')],
+                      { value: 'keep', label: T('radiantKeep') },
+                      { value: 'sell_star3', label: T('radiantSell') },
                     ] as const
                   }
                 />
@@ -296,14 +343,14 @@ export function FishingProfitCard({
               <div className="rounded-xl border border-border bg-bg-canvas/85 p-3.5 flex flex-col gap-1.5 transition-[border-color] duration-150 hover:border-border-strong">
                 <div className="flex items-center justify-between gap-2 text-xs text-text-muted tabular-nums">
                   <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary shrink-0 whitespace-nowrap">
-                    <Coins className="h-3.5 w-3.5 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                    <Coins className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />
                     <span>{T('directTitle')}</span>
                   </span>
                   <span>{T('totalCount', { n: num(estimate.pricedCount) })}</span>
                 </div>
                 <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                   <span>{formatDough(estimate.directWeighted)}</span>
-                  <span className="text-[13px] font-medium text-text-secondary">{T('coins')}</span>
+                  <span className="text-reading font-medium text-text-secondary">{T('coins')}</span>
                 </div>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs tabular-nums text-text-muted">
                   <span>
@@ -331,7 +378,7 @@ export function FishingProfitCard({
                 <div className="flex flex-wrap items-baseline gap-2">
                   <div className="text-2xl font-bold leading-7 tabular-nums text-text-primary flex items-baseline gap-1">
                     <span>{formatDough(estimate.soupStrategyWeighted)}</span>
-                    <span className="text-[13px] font-medium text-text-secondary">{T('coins')}</span>
+                    <span className="text-reading font-medium text-text-secondary">{T('coins')}</span>
                   </div>
                   {estimate.soupNetGainWeighted > 0 && (
                     <span className="mp-pill mp-pill-ok">+{formatDough(estimate.soupNetGainWeighted)}</span>
@@ -357,7 +404,7 @@ export function FishingProfitCard({
               <div className="rounded-xl border border-border bg-bg-canvas/85 p-3.5 flex flex-col gap-2 transition-[border-color] duration-150 hover:border-border-strong">
                 <div className="flex items-center justify-between text-xs text-text-muted tabular-nums">
                   <span className="inline-flex items-center gap-1.5 font-medium text-text-secondary">
-                    <PieChart className="h-3.5 w-3.5 text-purple-500 dark:text-purple-300 shrink-0" aria-hidden="true" />
+                    <PieChart className="h-3.5 w-3.5 text-accent shrink-0" aria-hidden="true" />
                     <span>{T('breakdownTitle')}</span>
                   </span>
                   <span>100%</span>
@@ -369,7 +416,7 @@ export function FishingProfitCard({
                 </div>
                 <div className="space-y-1 text-xs tabular-nums">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#b45309] dark:text-amber-300">
+                    <span className="font-semibold mp-rarity-gold">
                       {T(settings.soupScope === 'all_eligible' ? 'goldEstimate' : 'goldDirect', {
                         n: estimate.byRarity.gold.count,
                       })}
@@ -379,7 +426,7 @@ export function FishingProfitCard({
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-[#7c3aed] dark:text-purple-300">
+                    <span className="font-semibold mp-rarity-purple">
                       {T(settings.soupScope === 'all_eligible' ? 'purpleEstimate' : 'purpleDirect', {
                         n: estimate.byRarity.purple.count,
                       })}

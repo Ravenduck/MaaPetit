@@ -36,8 +36,6 @@ describe('docsLinks URL builder and contextual mapping', () => {
       'fishing_coastal',
       'fishing_inland_lake',
       'fishing_bazaar_bridge',
-      'cast_aim_calibration_pond',
-      'clear_cast_aim_cache',
     ]) {
       expect(getTaskDocsPath(fishingTask), fishingTask).toBe('manual/features/fishing/');
     }
@@ -57,6 +55,7 @@ describe('docsLinks URL builder and contextual mapping', () => {
       'npc_chat',
       'star_visit',
       'redeem_codes',
+      'open_meteors',
       'auto_navigate',
     ]) {
       expect(getTaskDocsPath(dailyTask), dailyTask).toBe('manual/features/daily/');
@@ -71,6 +70,7 @@ describe('docsLinks URL builder and contextual mapping', () => {
     expect(getPageDocsPath('flower')).toBe('manual/features/workbenches/');
     expect(getPageDocsPath('cooking')).toBe('manual/features/workbenches/');
     expect(getPageDocsPath('assist')).toBe('manual/features/resident-assist/');
+    expect(getPageDocsPath('minigames')).toBe('manual/features/minigames/');
     expect(getPageDocsPath('settings')).toBe('manual/settings/');
     expect(getPageDocsPath('main')).toBe('');
   });
@@ -92,10 +92,10 @@ describe('docsLinks URL builder and contextual mapping', () => {
 describe('in-app docs center entry points wiring', () => {
   const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 
-  it('wires global docs center entries in sidebar and About section', () => {
+  it('wires the docs center entry in the About section', () => {
     const sidebar = read('../src/components/shell/DesktopSidebar.tsx');
-    expect(sidebar).toContain("data-testid={mobileRow ? 'mobile-sidebar-docs-entry' : 'sidebar-docs-entry'}");
-    expect(sidebar).toContain("openDocsPage('', language)");
+    expect(sidebar).not.toContain('data-testid="sidebar-docs-entry"');
+    expect(sidebar).not.toContain('openDocsPage');
 
     const about = read('../src/components/settings/AboutSection.tsx');
     expect(about).toContain('data-testid="open-docs-from-about"');
@@ -103,7 +103,7 @@ describe('in-app docs center entry points wiring', () => {
   });
 
   it('wires contextual tutorial links in task detail, resident assist, AI assistant, and feedback', () => {
-    const taskItem = read('../src/components/TaskItem.tsx');
+    const taskItem = read('../src/components/task-item/TaskDetailPanel.tsx');
     expect(taskItem).toContain('data-testid="task-detail-docs-link"');
     expect(taskItem).toContain('getTaskDocsPath(task.taskName)');
 

@@ -1,3 +1,4 @@
+import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -10,7 +11,7 @@ import {
 import { CSS } from '@dnd-kit/utilities';
 import { moveItem } from '@/stores/helpers';
 import { ArrowDown, ArrowUp, Copy, GripVertical, Plus, Trash2 } from 'lucide-react';
-import { directions, parseSteps, validStep, type Direction, type MovementStep } from '@/utils/movementSteps';
+import { directions, movementStepsSummary, parseSteps, validStep, type Direction, type MovementStep } from '@/utils/movementSteps';
 
 interface Props {
   label: ReactNode;
@@ -44,13 +45,12 @@ function SortableMovementStep({
       data-testid="movement-step" data-dragging={isDragging}>
       <button type="button" {...attributes} {...listeners} disabled={disabled}
         className="flex min-h-9 min-w-9 touch-none cursor-grab items-center justify-center gap-1 rounded-md text-text-secondary hover:bg-bg-hover active:cursor-grabbing"
-        title={t('movementSteps.drag')} aria-label={`${t('movementSteps.drag')} ${index + 1}`}>
+        data-mp-tooltip={t('movementSteps.drag')} aria-label={`${t('movementSteps.drag')} ${index + 1}`}>
         <GripVertical size={17} /><span className="text-xs tabular-nums">{index + 1}</span>
       </button>
-      <select className={control} value={direction} aria-label={`${t('movementSteps.direction')} ${index + 1}`}
-        disabled={disabled} onChange={event => onChange([event.target.value as Direction, seconds])}>
-        {directions.map(item => <option key={item} value={item}>{t(`movementSteps.${item}`)}</option>)}
-      </select>
+      <SelectDropdown className="min-w-0" value={direction} ariaLabel={`${t('movementSteps.direction')} ${index + 1}`}
+        disabled={disabled} onChange={next => onChange([next as Direction, seconds])}
+        options={directions.map(item => ({ value: item, label: t(`movementSteps.${item}`) }))} />
       <label className="flex min-w-0 items-center gap-1 text-xs text-text-secondary">
         <input className={`${control} w-full tabular-nums text-center aria-invalid:border-error`}
           inputMode="decimal" aria-invalid={!validStep(step)} disabled={disabled || direction === 'off'}
@@ -58,16 +58,16 @@ function SortableMovementStep({
         {t('movementSteps.seconds')}
       </label>
       <div className="col-span-full flex items-center justify-end @min-[400px]:col-span-1">
-        <button type="button" title={t('movementSteps.up')} aria-label={`${t('movementSteps.up')} ${index + 1}`}
+        <button type="button" data-mp-tooltip={t('movementSteps.up')} aria-label={`${t('movementSteps.up')} ${index + 1}`}
           disabled={disabled || index === 0} onClick={() => onMove(-1)}
           className="rounded-md p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-30"><ArrowUp size={16} /></button>
-        <button type="button" title={t('movementSteps.down')} aria-label={`${t('movementSteps.down')} ${index + 1}`}
+        <button type="button" data-mp-tooltip={t('movementSteps.down')} aria-label={`${t('movementSteps.down')} ${index + 1}`}
           disabled={disabled || index === total - 1} onClick={() => onMove(1)}
           className="rounded-md p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-30"><ArrowDown size={16} /></button>
-        <button type="button" title={t('movementSteps.copy')} aria-label={`${t('movementSteps.copy')} ${index + 1}`}
+        <button type="button" data-mp-tooltip={t('movementSteps.copy')} aria-label={`${t('movementSteps.copy')} ${index + 1}`}
           disabled={disabled} onClick={onDuplicate}
           className="rounded-md p-1.5 text-text-secondary hover:bg-bg-hover disabled:opacity-30"><Copy size={15} /></button>
-        <button type="button" title={t('movementSteps.remove')} aria-label={`${t('movementSteps.remove')} ${index + 1}`}
+        <button type="button" data-mp-tooltip={t('movementSteps.remove')} aria-label={`${t('movementSteps.remove')} ${index + 1}`}
           disabled={disabled} onClick={onRemove}
           className="rounded-md p-1.5 text-text-secondary hover:bg-bg-hover hover:text-error disabled:opacity-30"><Trash2 size={15} /></button>
       </div>
@@ -100,7 +100,8 @@ export function MovementStepsEditor({ label, value, disabled, error, onChange }:
   };
   const ids = steps.map((_, index) => `step-${index}`);
   const invalid = steps.some(step => !validStep(step));
-  const total = steps.reduce((sum, [direction, seconds]) => direction === 'off' ? sum : sum + Number(seconds), 0);
+  const summary = movementStepsSummary(value);
+  const total = summary?.time ?? 0;
   return (
     <div className="@container min-w-0 space-y-3">
       <div className="flex min-w-0 items-center justify-between gap-2">

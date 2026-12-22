@@ -11,7 +11,6 @@ import type {
   DishCategoryId,
   DishQuality,
   IngredientId,
-  PantryGroupId,
 } from './cuisineRecipes';
 
 export const VI_APPLIANCE_LABELS: Record<CookingApplianceId, string> = {
@@ -72,14 +71,6 @@ export const VI_BUFF_FAMILIES: Record<BuffFamilyId, { label: string; summary: st
   },
 };
 
-export const VI_PANTRY_GROUPS: Record<PantryGroupId, string> = {
-  fish: 'Cá (câu cá)',
-  seafood: 'Hải Sản (nhặt bờ biển)',
-  grain_dairy: 'Ngũ Cốc, Sữa & Thịt',
-  vegetable: 'Rau Củ & Nấm',
-  fruit_flower: 'Trái Cây & Hoa',
-};
-
 export const VI_PANTRY_OPTION_LABELS: Partial<Record<IngredientId, string>> = {
   any_fish: 'Cá',
   freshwater_fish: 'Cá Nước Ngọt',
@@ -128,25 +119,6 @@ export const VI_PANTRY_OPTION_LABELS: Partial<Record<IngredientId, string>> = {
   dragon_fruit: 'Thanh Long',
   passion_fruit: 'Chanh Dây',
   flower: 'Hoa',
-};
-
-export const VI_PANTRY_PRESETS: Record<string, { label: string; description: string }> = {
-  fishing_loop: {
-    label: 'Tự cung cấp bằng câu cá',
-    description: 'Món hồi thể lực treo máy chỉ dùng cá thường câu được (không cần nguyên liệu hiếm)',
-  },
-  beachcombing_loop: {
-    label: 'Tự cung cấp bằng nhặt bờ biển',
-    description: 'Món hồi thể lực chỉ dùng hải sản / tôm / cua / sò ốc thường',
-  },
-  fishing_plus_farm: {
-    label: 'Cá + nông sản',
-    description: 'Kết hợp cá với lúa mì, lúa gạo và cà chua để có Sức Mạnh Câu Cá và món chính hiệu quả',
-  },
-  farm_basics: {
-    label: 'Nông sản cơ bản',
-    description: 'Món thường ngày chỉ dùng ngũ cốc, rau củ/trái cây phổ biến và nấm loại thường',
-  },
 };
 
 export const VI_BUFF_LABELS: Record<string, string> = {
@@ -278,4 +250,21 @@ export const VI_DETAIL_NOTES: Record<string, string> = {
     'Mới từ bản 1.0; dữ liệu game chưa có cấp mở khóa của từng công thức, cần kiểm tra trong game.',
   '见于 1.0 正式版配置；单条解锁条件尚未确认。':
     'Có trong cấu hình bản chính thức 1.0; điều kiện mở khóa của từng công thức chưa được xác nhận.',
+};
+
+/** Fallback Vietnamese names for cookable materials not listed in viNames.json. */
+export const VI_MATERIAL_FALLBACK_NAMES: Readonly<Record<string, string>> = {
+  苹果: 'Táo',
+  李子: 'Mận',
+  牛油果: 'Bơ',
+  芒果: 'Xoài',
+  仙人掌果: 'Quả Xương Rồng',
+  竹笋: 'Măng Tre',
+  香菇: 'Nấm Hương',
+  金针菇: 'Nấm Kim Châm',
+  平菇: 'Nấm Sò',
+  杏鲍菇: 'Nấm Đùi Gà',
+  肉: 'Thịt',
+  蛋: 'Trứng',
+  奶: 'Sữa',
 };

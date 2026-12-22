@@ -34,11 +34,13 @@ from maapetit.agent.game_view import (
     GameViewport,
     anchor_roi as _anchor_roi,
     hud_roi as _hud_roi,
-    anchor_roi as _anchor_roi,
+    hud_x as _hud_x,
+    panel_roi as _panel_roi,
+    panel_x as _panel_x,
 )
 from maapetit.agent.img_types import Frame
 
-# Calibrated 1280x720 ROIs for 足迹手册 (Loomi Footprints).
+# Calibrated 1280x720 ROIs for 足迹手册 (Loomix Footprints).
 FOOTPRINTS_HEADER_ROI = (30, 15, 260, 75)
 FOOTPRINTS_HEADER_KEYWORDS = ("足迹手册", "络米足迹", "常驻")
 FOOTPRINTS_TOP_TABS_ROI = (25, 10, 425, 68)
@@ -69,7 +71,7 @@ FOOTPRINTS_SCROLL_DURATION_MS = 160
 FOOTPRINTS_SCROLL_END_HOLD_MS = 300
 FOOTPRINTS_SCROLL_POST_DELAY = 0.25
 
-# Calibrated 1280x720 ROIs for 万象收藏 (Encyclopedia).
+# Calibrated 1280x720 ROIs for 万象收藏 (Omnidex).
 ENCYCLOPEDIA_HEADER_ROI = (20, 15, 220, 75)
 ENCYCLOPEDIA_MAIN_BADGE_ROI = (10, 80, 1250, 620)
 ENCYCLOPEDIA_MAIN_TARGETS: tuple[tuple[str, int, int], ...] = (
@@ -117,7 +119,7 @@ REWARD_POPUP_TITLE_KEYWORDS = ("获得物品", "恭喜获得")
 REWARD_POPUP_PROMPT_ROI = (420, 560, 440, 150)
 REWARD_POPUP_TITLE_ROI = (480, 110, 320, 95)
 
-# Union ROI covering all Footprints and Encyclopedia orange gift badges in one pass.
+# Union ROI covering all Footprints and Omnidex orange gift badges in one pass.
 BADGE_SCAN_ROI = (10, 0, 1250, 706)
 _ORANGE_BADGE_PRE_LOWER = np.array([2, 105, 145], dtype=np.uint8)
 _ORANGE_BADGE_PRE_UPPER = np.array([18, 255, 255], dtype=np.uint8)
@@ -133,20 +135,25 @@ _BADGE_MATCHER_CACHE: dict[
     tuple[tuple[_BadgeCore, ...], tuple[_BadgeVariant, ...]],
 ] = {}
 _GROUP_GIFT_VARIANTS_CACHE: dict[
-    tuple[int, tuple[int, ...], int, int],
+    tuple[int, tuple[int, ...], int, int, float],
     tuple[_BadgeVariant, ...],
 ] = {}
 
 
-def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
+def _get_group_gift_variants(
+    tpl: Frame, horizontal_scale: float = 1.0,
+) -> tuple[_BadgeVariant, ...]:
     """Build cached circular-masked ~2x variants for large right-column group gift chests & jump buttons.
 
     On 万象收藏 category pages, completed per-group reward chests (orange gift circle on a golden
     bar with a top-right '!' badge) and the floating orange gift jump button share the same circular
     orange-and-white gift artwork as `gift_badge.png` (20x20) at roughly 1.85x-2.15x scale (~37-43px).
+    On 21:9 ultrawide the normalized frame squeezes the full-width page horizontally, so the
+    glyphs also need horizontally squeezed variants (same ladder as `_get_badge_matcher`).
     """
     th, tw = tpl.shape[:2]
-    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]))
+    hx = min(1.0, max(0.4, float(horizontal_scale)))
+    key = (id(tpl), tpl.shape, int(tpl[0, 0, 0]), int(tpl[th // 2, tw // 2, 0]), round(hx, 3))
     cached = _GROUP_GIFT_VARIANTS_CACHE.get(key)
     if cached is not None:
         return cached
@@ -155,21 +162,23 @@ def _get_group_gift_variants(tpl: Frame) -> tuple[_BadgeVariant, ...]:
     radius = min(tw, th) * 0.44
     yy, xx = np.mgrid[0:th, 0:tw]
     base_mask = (((xx - cx) ** 2 + (yy - cy) ** 2) <= radius**2).astype(np.uint8) * 255
+    h_scales = list(dict.fromkeys((1.0, hx, (1.0 + hx) / 2 if hx < 0.95 else 1.0)))
     variants: list[_BadgeVariant] = []
     seen_variants: set[tuple[int, int]] = set()
     for base_scale in (1.75, 1.90, 2.05, 2.20):
         for v_aspect in (1.0, 0.9):
-            nw = max(24, int(round(tw * base_scale)))
-            nh = max(24, int(round(th * base_scale * v_aspect)))
-            if (nw, nh) in seen_variants:
-                continue
-            seen_variants.add((nw, nh))
-            t_s = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_LINEAR)
-            m_s = cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
-            m_bool = m_s > 0
-            m_count = max(1, int(np.count_nonzero(m_bool)))
-            m3 = cv2.merge([m_s, m_s, m_s])
-            variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
+            for h_aspect in h_scales:
+                nw = max(18, int(round(tw * base_scale * h_aspect)))
+                nh = max(24, int(round(th * base_scale * v_aspect)))
+                if (nw, nh) in seen_variants:
+                    continue
+                seen_variants.add((nw, nh))
+                t_s = cv2.resize(tpl, (nw, nh), interpolation=cv2.INTER_LINEAR)
+                m_s = cv2.resize(base_mask, (nw, nh), interpolation=cv2.INTER_NEAREST)
+                m_bool = m_s > 0
+                m_count = max(1, int(np.count_nonzero(m_bool)))
+                m3 = cv2.merge([m_s, m_s, m_s])
+                variants.append((nw, nh, np.ascontiguousarray(t_s), np.ascontiguousarray(m3), m_bool, m_count))
 
     built = tuple(variants)
     if len(_GROUP_GIFT_VARIANTS_CACHE) >= 8:
@@ -186,20 +195,23 @@ def _hud_horizontal_scale(runtime: object) -> float:
     return viewport.horizontal_scale
 
 
-def _encyclopedia_group_gift_roi(frame: Frame) -> tuple[int, int, int, int]:
+def _encyclopedia_group_gift_roi(
+    frame: Frame, horizontal_scale: float = 1.0,
+) -> tuple[int, int, int, int]:
     """Return the right-column scan ROI for per-group reward chests & floating jump buttons.
 
-    ROIs are matched on the normalized 1280x720 frame, so the wide capture case that used
-    to need a live-frame right-edge anchor is already covered by `hud_roi()` callers.
+    ROIs are matched on the normalized 1280x720 frame. On 21:9 ultrawide the 万象收藏 page is
+    a full-width height-scaled UI: left-anchored columns keep their 16:9 x, the grid shows
+    extra columns, and the right-column chests/jump button stay pinned to the right screen
+    edge (x~=1145..1242 squeezed). Use the anchor union so the ROI covers every plausible
+    anchoring (raw reference, centred band and edge-pinned HUD).
     """
     fh, fw = frame.shape[:2]
-    rx, ry, rw, rh = ENCYCLOPEDIA_GROUP_GIFT_ROI
-    if fw > 1280:
-        nx = rx
-        nw = max(1, min(fw - nx, max(rw, fw - nx - 50)))
-        nh = min(rh, max(0, fh - ry))
-        return (nx, ry, nw, nh)
-    return ENCYCLOPEDIA_GROUP_GIFT_ROI
+    rx, ry, rw, rh = _anchor_roi(ENCYCLOPEDIA_GROUP_GIFT_ROI, horizontal_scale)
+    rx = max(0, min(fw - 1, rx))
+    rw = max(1, min(rw, fw - rx))
+    rh = max(1, min(rh, max(0, fh - ry)))
+    return (rx, ry, rw, rh)
 
 
 def _get_badge_matcher(
@@ -417,6 +429,7 @@ def find_encyclopedia_group_gifts(
     *,
     roi: tuple[int, int, int, int] | None = None,
     threshold: float = 0.72,
+    horizontal_scale: float = 1.0,
 ) -> list[tuple[int, int]]:
     """Detect large circular orange group gift chests and floating gift jump buttons on category pages.
 
@@ -428,11 +441,13 @@ def find_encyclopedia_group_gifts(
     th, tw = tpl.shape[:2]
     if tw < 14 or th < 14:
         return []
-    rx, ry, rw, rh = _encyclopedia_group_gift_roi(frame) if roi is None else roi
+    rx, ry, rw, rh = (
+        _encyclopedia_group_gift_roi(frame, horizontal_scale) if roi is None else roi
+    )
     if rw <= 0 or rh <= 0 or frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
         return []
     crop = frame[ry : ry + rh, rx : rx + rw]
-    min_side = max(24, int(round(min(tw, th) * 1.75 * 0.9)))
+    min_side = max(20, int(round(min(tw, th) * 1.75 * 0.9)))
     if crop.shape[0] < min_side or crop.shape[1] < min_side:
         return []
 
@@ -450,8 +465,8 @@ def find_encyclopedia_group_gifts(
     if num <= 1:
         return []
 
-    # Stage 2: circular-masked template match at ~1.75x-2.20x across 16:9 / 16:10 aspect ratios.
-    variants = _get_group_gift_variants(tpl)
+    # Stage 2: circular-masked template match at ~1.75x-2.20x across 16:9 / 16:10 / 21:9 aspect ratios.
+    variants = _get_group_gift_variants(tpl, horizontal_scale)
     crop_h, crop_w = crop.shape[:2]
     raw_hits: list[tuple[float, int, int]] = []
     for idx in range(1, num):
@@ -517,33 +532,61 @@ def frame_changed(prev: Frame | None, curr: Frame, roi: tuple[int, int, int, int
     return float(np.mean(diff)) > 2.5
 
 
-def encyclopedia_main_target(bx: int, by: int) -> tuple[str, int, int]:
-    """Map an orange gift badge on 万象收藏 main desk to its parent button center (never click the badge!)."""
+def encyclopedia_main_target(
+    bx: int, by: int, horizontal_scale: float = 1.0,
+) -> tuple[str, int, int]:
+    """Map an orange gift badge on 万象收藏 main desk to its parent button center (never click the badge!).
+
+    `bx`/`by` are badge coordinates on the normalized frame. On 21:9 ultrawide the desk buttons
+    can be anchored to the screen edges or to the centred 16:9 band, so each reference target
+    is tried under all three interpretations (raw reference, `panel_x`, `hud_x`) and the
+    closest one within tolerance wins. Only x is squeezed by `horizontal_scale`; y stays in
+    natural pixels, so distances are compared after unsqueezing x. The returned click point
+    is in the squeezed frame.
+    """
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    pad_x = round(18 * scale)
     best: tuple[float, str, int, int] | None = None
-    for name, cx, cy in ENCYCLOPEDIA_MAIN_TARGETS:
-        if cx <= bx + 18 and cy >= by - 18:
-            dist = math.hypot(bx - cx, by - cy)
-            if dist <= 150.0 and (best is None or dist < best[0]):
-                best = (dist, name, cx, cy)
+    for name, ref_x, cy in ENCYCLOPEDIA_MAIN_TARGETS:
+        for cx in dict.fromkeys((_hud_x(ref_x, scale), _panel_x(ref_x, scale), ref_x)):
+            if cx <= bx + pad_x and cy >= by - 18:
+                dist = math.hypot((bx - cx) / scale, by - cy)
+                if dist <= 150.0 and (best is None or dist < best[0]):
+                    best = (dist, name, cx, cy)
     if best is not None:
         return (best[1], best[2], best[3])
-    return ("分类", max(40, bx - 46), min(680, by + 30))
+    return (
+        "分类",
+        max(_hud_x(40, scale), bx - round(46 * scale)),
+        min(680, by + 30),
+    )
 
 
-def is_encyclopedia_bar_expanded(frame: Frame | None) -> bool:
-    """Expanded bottom milestone progress bar fills (380..1160, 640..688) with dark brown."""
-    if frame is None or frame.ndim != 3 or frame.shape[0] < 688 or frame.shape[1] < 1160:
+def is_encyclopedia_bar_expanded(frame: Frame | None, horizontal_scale: float = 1.0) -> bool:
+    """Expanded bottom milestone progress bar fills its dark brown track.
+
+    The sample window (reference x=500..1020) sits inside the bar track under every 21:9
+    anchoring (full-width extended bar, centred 16:9 band or raw reference layout).
+    """
+    if frame is None or frame.ndim != 3:
         return False
-    hsv = cv2.cvtColor(frame[640:688, 380:1160], cv2.COLOR_BGR2HSV)
+    rx, ry, rw, rh = _panel_roi((500, 640, 520, 48), horizontal_scale)
+    if frame.shape[0] < ry + rh or frame.shape[1] < rx + rw:
+        return False
+    hsv = cv2.cvtColor(frame[ry : ry + rh, rx : rx + rw], cv2.COLOR_BGR2HSV)
     return float(np.mean(hsv[:, :, 2] < 95)) >= 0.55
 
 
-def is_encyclopedia_top_tab_selected(frame: Frame | None, tab_x: int) -> bool:
+def is_encyclopedia_top_tab_selected(
+    frame: Frame | None, tab_x: int, horizontal_scale: float = 1.0,
+) -> bool:
     """Selected top sub-tab circle shows bright yellow in its lower half (y=45..63)."""
     if frame is None or frame.ndim != 3 or frame.shape[0] < 63:
         return False
-    x1 = max(0, tab_x - 14)
-    x2 = min(frame.shape[1], tab_x + 14)
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
+    half = max(4, int(round(14 * scale)))
+    x1 = max(0, tab_x - half)
+    x2 = min(frame.shape[1], tab_x + half)
     patch = frame[45:63, x1:x2]
     if patch.size == 0:
         return False
@@ -735,10 +778,6 @@ class _ClaimDriver:
         """A reference-pixel horizontal offset measured on a squeezed frame."""
         return round(dx * self.horizontal_scale())
 
-    def click_panel(self, x: int, y: int, delay: float) -> bool:
-        """Click a hard-coded point inside the centred 16:9 panel band."""
-        return self.click(self.viewport().panel_x(x), y, delay)
-
     def click_hud(self, x: int, y: int, delay: float) -> bool:
         """Click a hard-coded point anchored to the nearest screen edge."""
         return self.click(self.viewport().hud_x(x), y, delay)
@@ -898,20 +937,22 @@ class CollectionAssistVision:
         frame: Frame | None,
         *,
         badges: list[tuple[int, int]] | None = None,
+        horizontal_scale: float | None = None,
     ) -> bool:
         """Fast zero-OCR pre-check for claimable 万象收藏 cues (main desk, category, or group chests)."""
         if frame is None or frame.ndim != 3 or frame.shape[0] < 720 or frame.shape[1] < 1280:
             return False
+        scale = self.horizontal_scale() if horizontal_scale is None else min(1.0, max(0.4, float(horizontal_scale)))
         all_badges = self.scan_gift_badges(frame) if badges is None else badges
         if all_badges and (
-            filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MAIN_BADGE_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_TOP_PILL_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_MILESTONE_BAR_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CAPSULE_ROI)
-            or filter_badges_in_roi(all_badges, ENCYCLOPEDIA_CONTENT_GIFT_ROI)
+            filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_TOP_PILL_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_CAPSULE_ROI, scale))
+            or filter_badges_in_roi(all_badges, _anchor_roi(ENCYCLOPEDIA_CONTENT_GIFT_ROI, scale))
         ):
             return True
-        return bool(find_encyclopedia_group_gifts(frame, self._badge_tpl))
+        return bool(find_encyclopedia_group_gifts(frame, self._badge_tpl, horizontal_scale=scale))
 
     @staticmethod
     def header_signature(frame: Frame | None, roi: tuple[int, int, int, int]) -> Frame | None:
@@ -1623,9 +1664,9 @@ def _claim_encyclopedia_collection_value_page(
                 continue
             left_page = True
             break
-        fh, fw = frame.shape[:2]
-        claim_roi = (100, 90, max(100, fw - 200), max(100, fh - 120))
-        badge_roi = (80, 90, max(100, fw - 160), max(100, fh - 120))
+        fh = frame.shape[0]
+        claim_roi = (100, 90, 1080, 600)
+        badge_roi = driver.anchor_roi((80, 90, 1120, 600))
         hit = driver.find_text(
             ("一键领取", "全部领取", "领取全部", "领取奖励", "领取"),
             roi=claim_roi,
@@ -1646,7 +1687,7 @@ def _claim_encyclopedia_collection_value_page(
         )
         if badges:
             bx, by = badges[0]
-            driver.click(max(60, bx - 24), min(fh - 35, by + 20), 0.75)
+            driver.click(max(driver.hud_x(60), bx - driver.scaled_dx(24)), min(fh - 35, by + 20), 0.75)
             _dismiss_encyclopedia_reward(driver)
             claimed += 1
             post_claim_settle_left = 2
@@ -1719,7 +1760,7 @@ def claim_encyclopedia_collection_value_page(
 
 def _claim_encyclopedia_content_badge(driver: _ClaimDriver, badge_pt: tuple[int, int]) -> None:
     bx, by = badge_pt
-    driver.click(max(70, bx - 16), min(605, by + 16), 0.8)
+    driver.click(max(driver.hud_x(70), bx - driver.scaled_dx(16)), min(605, by + 16), 0.8)
     if _dismiss_encyclopedia_reward(driver):
         return
     post_frame = driver.capture()
@@ -1768,9 +1809,11 @@ def _claim_encyclopedia_group_gift(
         driver.click_box(claim_btn.box, 0.8)
         _dismiss_encyclopedia_reward(driver)
         return "claimed"
-    if frame_changed(before_frame, post_frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI):
+    if frame_changed(before_frame, post_frame, driver.anchor_roi(ENCYCLOPEDIA_SCROLL_DIFF_ROI)):
         return "scrolled"
-    after_gifts = find_encyclopedia_group_gifts(post_frame, badge_tpl, roi=group_roi)
+    after_gifts = find_encyclopedia_group_gifts(
+        post_frame, badge_tpl, roi=group_roi, horizontal_scale=driver.horizontal_scale(),
+    )
     if all(abs(pt[0] - gx) > 22 or abs(pt[1] - gy) > 22 for pt in after_gifts):
         return "claimed"
     return "noop"
@@ -1784,18 +1827,19 @@ def _find_next_encyclopedia_top_tab(
     horizontal_scale: float = 1.0,
 ) -> tuple[bool, tuple[int, int] | None]:
     top_badges = find_gift_badges_roi(
-        frame, badge_tpl, ENCYCLOPEDIA_TOP_PILL_ROI, threshold=0.76,
+        frame, badge_tpl, _anchor_roi(ENCYCLOPEDIA_TOP_PILL_ROI, horizontal_scale), threshold=0.76,
         horizontal_scale=horizontal_scale,
     )
+    scale = min(1.0, max(0.4, float(horizontal_scale)))
     selected_has_badge = False
     next_tab: tuple[int, int] | None = None
     for bx, by in top_badges:
-        tab_x = max(360, bx - 18)
+        tab_x = max(_panel_x(360, scale), bx - round(18 * scale))
         tab_y = max(44, min(62, by + 20))
-        if is_encyclopedia_top_tab_selected(frame, tab_x):
+        if is_encyclopedia_top_tab_selected(frame, tab_x, scale):
             selected_has_badge = True
             continue
-        if next_tab is None and all(abs(tab_x - tx) > 22 for tx in tried_tabs):
+        if next_tab is None and all(abs(tab_x - tx) > round(22 * scale) for tx in tried_tabs):
             next_tab = (tab_x, tab_y)
     return (selected_has_badge, next_tab)
 
@@ -1829,10 +1873,10 @@ def _claim_encyclopedia_category_page(
             continue
 
         # 1. Expanded bottom milestone bar -> click golden ticket circle center (bottom-left of badge).
-        bar_expanded = is_encyclopedia_bar_expanded(frame)
+        bar_expanded = is_encyclopedia_bar_expanded(frame, driver.horizontal_scale())
         if bar_expanded:
             bar_badges = find_gift_badges_roi(
-                frame, badge_tpl, ENCYCLOPEDIA_MILESTONE_BAR_ROI, threshold=0.76,
+                frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI), threshold=0.76,
                 horizontal_scale=driver.horizontal_scale(),
             )
             untried_bar = next(
@@ -1846,7 +1890,9 @@ def _claim_encyclopedia_category_page(
                 bucket = (bx // 16, by // 16)
                 attempt = bar_badge_attempts.get(bucket, 0) + 1
                 bar_badge_attempts[bucket] = attempt
-                driver.click(max(80, bx - 24), min(690, by + 20), 0.8)
+                driver.click(
+                    max(driver.hud_x(80), bx - driver.scaled_dx(24)), min(690, by + 20), 0.8,
+                )
                 dismissed = _dismiss_encyclopedia_reward(driver)
                 if dismissed:
                     bar_badge_attempts.pop(bucket, None)
@@ -1855,7 +1901,7 @@ def _claim_encyclopedia_category_page(
                     claimed += 1
                 continue
             if bar_settle_polls_left > 0 and frame_changed(
-                prev_bar_frame, frame, ENCYCLOPEDIA_MILESTONE_BAR_ROI
+                prev_bar_frame, frame, driver.anchor_roi(ENCYCLOPEDIA_MILESTONE_BAR_ROI)
             ):
                 prev_bar_frame = frame
                 bar_settle_polls_left -= 1
@@ -1874,20 +1920,20 @@ def _claim_encyclopedia_category_page(
             # Only expand the collapsed bottom-left 收集度 capsule immediately when the capsule
             # itself displays an orange gift badge (avoids needlessly expanding an empty tab).
             capsule_badges = find_gift_badges_roi(
-                frame, badge_tpl, ENCYCLOPEDIA_CAPSULE_ROI, threshold=0.76,
+                frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_CAPSULE_ROI), threshold=0.76,
                 horizontal_scale=driver.horizontal_scale(),
             )
             if capsule_badges:
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_hud(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
 
         # 2. Content-area gift icons carrying an orange gift badge (covers both far-right per-group
         #    chests at x~=1140 and multi-column grid cards such as 服饰->套装 across all 6 columns).
         content_badges = find_gift_badges_roi(
-            frame, badge_tpl, ENCYCLOPEDIA_CONTENT_GIFT_ROI, threshold=0.76,
+            frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_CONTENT_GIFT_ROI), threshold=0.76,
             horizontal_scale=driver.horizontal_scale(),
         )
         untried_content = _pick_untried_badge(content_badges, tried_content_badges)
@@ -1899,8 +1945,10 @@ def _claim_encyclopedia_category_page(
 
         # 2b. Large right-column per-group reward chests (orange gift + '!') and floating orange
         #     gift jump buttons — click their circular center directly instead of applying a corner offset.
-        group_roi = _encyclopedia_group_gift_roi(frame)
-        group_gifts = find_encyclopedia_group_gifts(frame, badge_tpl, roi=group_roi)
+        group_roi = _encyclopedia_group_gift_roi(frame, driver.horizontal_scale())
+        group_gifts = find_encyclopedia_group_gifts(
+            frame, badge_tpl, roi=group_roi, horizontal_scale=driver.horizontal_scale(),
+        )
         untried_group = _pick_untried_badge(group_gifts, tried_group_gifts, min_dist=22)
         if untried_group is not None:
             outcome = _claim_encyclopedia_group_gift(
@@ -1941,10 +1989,10 @@ def _claim_encyclopedia_category_page(
                 expanded_bar_this_tab = True
                 bar_settle_polls_left = 2
                 prev_bar_frame = frame
-                driver.click_panel(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
+                driver.click_hud(ENCYCLOPEDIA_CAPSULE_PT[0], ENCYCLOPEDIA_CAPSULE_PT[1], 0.65)
                 continue
             if scroll_steps < ENCYCLOPEDIA_MAX_SCROLL_STEPS and frame_changed(
-                last_scroll_frame, frame, ENCYCLOPEDIA_SCROLL_DIFF_ROI
+                last_scroll_frame, frame, driver.anchor_roi(ENCYCLOPEDIA_SCROLL_DIFF_ROI)
             ):
                 last_scroll_frame = frame
                 driver.scroll_viewport(_ENCYCLOPEDIA_SCROLL)
@@ -2017,15 +2065,15 @@ def _claim_encyclopedia_main_page(
         if not is_encyclopedia_main_header(driver.runtime, frame):
             if resident_mode:
                 break
-            driver.click(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
+            driver.click_hud(ENCYCLOPEDIA_RETURN_PT[0], ENCYCLOPEDIA_RETURN_PT[1], 0.8)
             continue
         badges = find_gift_badges_roi(
-            frame, badge_tpl, ENCYCLOPEDIA_MAIN_BADGE_ROI, threshold=0.76,
+            frame, badge_tpl, driver.anchor_roi(ENCYCLOPEDIA_MAIN_BADGE_ROI), threshold=0.76,
             horizontal_scale=driver.horizontal_scale(),
         )
         next_target: tuple[str, int, int] | None = None
         for bx, by in badges:
-            name, tx, ty = encyclopedia_main_target(bx, by)
+            name, tx, ty = encyclopedia_main_target(bx, by, driver.horizontal_scale())
             key = f"{name}:{tx // 20}:{ty // 20}"
             if key not in tried_main_targets:
                 tried_main_targets.add(key)
@@ -2074,19 +2122,48 @@ def claim_encyclopedia_main_page(
 
 FOOTPRINTS_CLAIM_MODE_REALTIME: Literal["realtime"] = "realtime"
 FOOTPRINTS_CLAIM_MODE_SCHEDULED: Literal["scheduled"] = "scheduled"
-FootprintsClaimMode = Literal["realtime", "scheduled"]
+FOOTPRINTS_CLAIM_MODE_PERIODIC: Literal["periodic"] = "periodic"
+FootprintsClaimMode = Literal["realtime", "scheduled", "periodic"]
 DEFAULT_FOOTPRINTS_CLAIM_TIME = "05:50"
+DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES = 60
+SUPPORTED_FOOTPRINTS_PERIODIC_INTERVALS: tuple[int, ...] = (30, 60)
 DEFAULT_FOOTPRINTS_SCHEDULED_MAX_RETRIES = 3
 DEFAULT_FOOTPRINTS_SCHEDULED_RETRY_COOLDOWN_S = 60.0
 FOOTPRINTS_SCHEDULED_STATE_KEY = "fishing_footprints_scheduled_claim"
+FOOTPRINTS_PERIODIC_STATE_KEY = "fishing_footprints_periodic_claim"
+_FOOTPRINTS_PRE_RESET_HOUR = 5
+_FOOTPRINTS_PRE_RESET_MINUTE = 50
 _FOOTPRINTS_TIME_RE = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 
 def normalize_footprints_claim_mode(raw: object) -> FootprintsClaimMode:
-    """Normalize fishing footprints claim mode to `'realtime'` (default) or `'scheduled'`."""
-    if isinstance(raw, str) and raw.strip().lower() == FOOTPRINTS_CLAIM_MODE_SCHEDULED:
-        return FOOTPRINTS_CLAIM_MODE_SCHEDULED
+    """Normalize fishing footprints claim mode to `'realtime'` (default), `'scheduled'`, or `'periodic'`."""
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned == FOOTPRINTS_CLAIM_MODE_SCHEDULED:
+            return FOOTPRINTS_CLAIM_MODE_SCHEDULED
+        if cleaned == FOOTPRINTS_CLAIM_MODE_PERIODIC:
+            return FOOTPRINTS_CLAIM_MODE_PERIODIC
     return FOOTPRINTS_CLAIM_MODE_REALTIME
+
+
+def normalize_footprints_periodic_interval(raw: object) -> int:
+    """Normalize periodic Footprints claim interval to `60` (hourly, default) or `30` (half-hourly)."""
+    if raw is None or isinstance(raw, bool):
+        return DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES
+    if isinstance(raw, int):
+        return raw if raw in SUPPORTED_FOOTPRINTS_PERIODIC_INTERVALS else DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES
+    if isinstance(raw, float):
+        if raw.is_integer() and int(raw) in SUPPORTED_FOOTPRINTS_PERIODIC_INTERVALS:
+            return int(raw)
+        return DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES
+    if isinstance(raw, str):
+        cleaned = raw.strip().lower()
+        if cleaned in ("30", "30m", "half_hourly", "half_hour"):
+            return 30
+        if cleaned in ("60", "60m", "hourly", "hour"):
+            return 60
+    return DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES
 
 
 def parse_footprints_claim_time(raw: object) -> tuple[int, int, bool]:
@@ -2122,6 +2199,75 @@ def scheduled_claim_trigger_at(hour: int, minute: int, now: datetime | None = No
     day_start = server_day_start(now)
     target_day = day_start + timedelta(days=1) if hour < DAILY_RESET_HOUR else day_start
     return target_day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def _pre_reset_slot_for_day(day_start: datetime) -> datetime:
+    """Return the `05:50` pre-reset final catch-up timestamp for the game day starting at `day_start`."""
+    return (day_start + timedelta(days=1)).replace(
+        hour=_FOOTPRINTS_PRE_RESET_HOUR,
+        minute=_FOOTPRINTS_PRE_RESET_MINUTE,
+        second=0,
+        microsecond=0,
+    )
+
+
+def format_periodic_slot_key(slot_dt: datetime) -> str:
+    """Format a periodic slot timestamp as a lexicographically ordered UTC+8 key (`YYYY-MM-DDTHH:MM`)."""
+    return server_now(slot_dt).strftime("%Y-%m-%dT%H:%M")
+
+
+def is_periodic_pre_reset_slot(slot_dt: datetime) -> bool:
+    """Return True if `slot_dt` is the `05:50` pre-reset final catch-up slot."""
+    dt = server_now(slot_dt)
+    return dt.hour == _FOOTPRINTS_PRE_RESET_HOUR and dt.minute == _FOOTPRINTS_PRE_RESET_MINUTE
+
+
+def periodic_latest_slot_at(
+    now: datetime | None = None,
+    interval_minutes: int = DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES,
+) -> datetime:
+    """Return the latest natural periodic boundary `<= now` in the active UTC+8 game day.
+
+    Within each `[06:00, next 06:00)` game day, the ordered slots are every `interval_minutes`
+    (`60` -> on the hour, `30` -> on the hour and half-hour) plus the `05:50` pre-reset catch-up slot.
+    """
+    cur = server_now(now)
+    interval = normalize_footprints_periodic_interval(interval_minutes)
+    day_start = server_day_start(cur)
+    pre_reset = _pre_reset_slot_for_day(day_start)
+    if cur >= pre_reset:
+        return pre_reset
+    elapsed_minutes = int((cur - day_start).total_seconds() // 60)
+    slot_offset = (elapsed_minutes // interval) * interval
+    return day_start + timedelta(minutes=slot_offset)
+
+
+def periodic_next_slot_after(
+    now: datetime | None = None,
+    interval_minutes: int = DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES,
+    *,
+    inclusive: bool = False,
+) -> datetime:
+    """Return the earliest periodic boundary `>= now` (`inclusive=True`) or `> now` (`inclusive=False`).
+
+    Used to anchor session startup:
+    - Starting at `20:17` aligns to `21:00` (60m) or `20:30` (30m), never treating past `20:00` as due.
+    - Starting at exact boundary second `00` (e.g. `21:00:00`) matches that boundary (`inclusive=True`).
+    - Starting at `05:35` aligns to the `05:50` pre-reset catch-up slot.
+    """
+    cur = server_now(now)
+    interval = normalize_footprints_periodic_interval(interval_minutes)
+    latest = periodic_latest_slot_at(cur, interval)
+    if inclusive and cur == latest:
+        return latest
+    day_start = server_day_start(cur)
+    pre_reset = _pre_reset_slot_for_day(day_start)
+    if latest >= pre_reset:
+        return day_start + timedelta(days=1)
+    candidate = latest + timedelta(minutes=interval)
+    if candidate > pre_reset:
+        return pre_reset
+    return candidate
 
 
 def normalize_footprints_account_key(account_key: str | None) -> str:
@@ -2242,6 +2388,120 @@ def record_scheduled_footprints_claimed(
     return target_account
 
 
+def _extract_periodic_last_slot(bucket: object, day_key: str) -> str | None:
+    if not isinstance(bucket, dict):
+        return None
+    records: object = bucket.get(FOOTPRINTS_PERIODIC_STATE_KEY)
+    if not isinstance(records, dict):
+        return None
+    entry: object = records.get(day_key)
+    if isinstance(entry, dict):
+        status = str(entry.get("status", "done"))
+        if status not in ("done", "no_badge"):
+            return None
+        raw_slot: object = entry.get("last_slot_key")
+        if isinstance(raw_slot, str) and raw_slot.strip():
+            return raw_slot.strip()
+        return None
+    if isinstance(entry, str) and entry.strip():
+        return entry.strip()
+    return None
+
+
+def _check_persisted_periodic_claim(
+    *,
+    day_key: str,
+    slot_key: str,
+    account_key: str | None = None,
+    root: Path | None = None,
+) -> tuple[bool, str, str | None]:
+    acct_state = load_account_state(root)
+    target_account = _resolve_footprints_account_key(acct_state, account_key)
+    raw_accounts: object = acct_state.get("accounts")
+    if not isinstance(raw_accounts, dict):
+        return (False, target_account, None)
+    slots: list[str] = []
+    primary = _extract_periodic_last_slot(raw_accounts.get(target_account), day_key)
+    if primary is not None:
+        slots.append(primary)
+    if target_account.startswith("CN:"):
+        legacy = _extract_periodic_last_slot(raw_accounts.get(target_account[3:]), day_key)
+        if legacy is not None:
+            slots.append(legacy)
+    best_slot = max(slots) if slots else None
+    return (bool(best_slot is not None and best_slot >= slot_key), target_account, best_slot)
+
+
+def is_periodic_footprints_slot_handled(
+    *,
+    slot_key: str,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> bool:
+    """Return True if the account has already processed `slot_key` (or a later slot) on `day_key`."""
+    target_day = day_key or server_day_key(server_now_fn())
+    done, _, _ = _check_persisted_periodic_claim(
+        day_key=target_day,
+        slot_key=slot_key,
+        account_key=account_key,
+        root=root,
+    )
+    return done
+
+
+def record_periodic_footprints_claimed(
+    *,
+    slot_key: str,
+    day_key: str | None = None,
+    account_key: str | None = None,
+    interval_minutes: int = DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES,
+    claimed_perm: int = 0,
+    claimed_daily: int = 0,
+    status: Literal["done", "no_badge"] = "done",
+    root: Path | None = None,
+    server_now_fn: Callable[[], datetime] = server_now,
+) -> str:
+    """Atomically persist the latest processed periodic Footprints slot under the account bucket."""
+    cur_dt = server_now(server_now_fn())
+    target_day = day_key or server_day_key(cur_dt)
+    norm_interval = normalize_footprints_periodic_interval(interval_minutes)
+    with account_state_lock(root):
+        acct_state = load_account_state(root)
+        target_account = _resolve_footprints_account_key(acct_state, account_key)
+        raw_accounts: object = acct_state.get("accounts")
+        accounts: dict[str, object] = (
+            {str(k): v for k, v in raw_accounts.items()} if isinstance(raw_accounts, dict) else {}
+        )
+        acct_state["accounts"] = accounts
+        raw_bucket: object = accounts.get(target_account)
+        bucket: dict[str, object] = (
+            {str(k): v for k, v in raw_bucket.items()} if isinstance(raw_bucket, dict) else {}
+        )
+        accounts[target_account] = bucket
+        raw_records: object = bucket.get(FOOTPRINTS_PERIODIC_STATE_KEY)
+        records: dict[str, object] = (
+            {str(k): v for k, v in raw_records.items()} if isinstance(raw_records, dict) else {}
+        )
+        bucket[FOOTPRINTS_PERIODIC_STATE_KEY] = records
+        existing_slot = _extract_periodic_last_slot(bucket, target_day)
+        effective_slot = max(existing_slot, slot_key) if existing_slot is not None else slot_key
+        records[target_day] = {
+            "status": status,
+            "last_slot_key": effective_slot,
+            "interval_minutes": norm_interval,
+            "claimed_perm": int(claimed_perm),
+            "claimed_daily": int(claimed_daily),
+            "claimed_at": cur_dt.isoformat(timespec="seconds"),
+        }
+        day_keys = sorted(records.keys())
+        for stale in day_keys[:-MAX_RETAINED_DAYS]:
+            records.pop(stale, None)
+        save_account_state(acct_state, root)
+    return target_account
+
+
 @dataclass
 class HudFootprintsClaimState:
     """Mutable per-session state, scheduling config & anti-loop cooldown for HUD Footprints auto-claim."""
@@ -2259,6 +2519,13 @@ class HudFootprintsClaimState:
     scheduled_retry_until: float = 0.0
     scheduled_done_key: tuple[str, str] | None = None
     scheduled_invalid_time_warned: bool = False
+    periodic_interval_minutes: int = DEFAULT_FOOTPRINTS_PERIODIC_INTERVAL_MINUTES
+    periodic_started_at: datetime | None = None
+    periodic_first_due_at: datetime | None = None
+    periodic_active_slot_key: str | None = None
+    periodic_failure_count: int = 0
+    periodic_retry_until: float = 0.0
+    periodic_done_slot: tuple[str, str] | None = None
 
     @classmethod
     def from_params(cls, params: Mapping[str, object]) -> HudFootprintsClaimState:
@@ -2270,16 +2537,35 @@ class HudFootprintsClaimState:
             scheduled_time = raw_time.strip() or DEFAULT_FOOTPRINTS_CLAIM_TIME
         else:
             scheduled_time = str(raw_time)
-        return cls(mode=mode, scheduled_time=scheduled_time)
+        interval_minutes = normalize_footprints_periodic_interval(
+            params.get("auto_claim_footprints_interval_minutes")
+        )
+        return cls(
+            mode=mode,
+            scheduled_time=scheduled_time,
+            periodic_interval_minutes=interval_minutes,
+        )
 
     @property
     def is_scheduled_mode(self) -> bool:
         return self.mode == FOOTPRINTS_CLAIM_MODE_SCHEDULED
 
     @property
+    def is_periodic_mode(self) -> bool:
+        return self.mode == FOOTPRINTS_CLAIM_MODE_PERIODIC
+
+    @property
     def normalized_scheduled_time(self) -> str:
         hour, minute, _ = parse_footprints_claim_time(self.scheduled_time)
         return format_footprints_claim_time(hour, minute)
+
+    @property
+    def normalized_periodic_interval_minutes(self) -> int:
+        return normalize_footprints_periodic_interval(self.periodic_interval_minutes)
+
+    @property
+    def periodic_interval_label_zh(self) -> str:
+        return "每半小时" if self.normalized_periodic_interval_minutes == 30 else "每小时整点"
 
     @property
     def total_claimed(self) -> int:
@@ -2292,6 +2578,24 @@ def _sync_scheduled_day_state(state: HudFootprintsClaimState, day_key: str) -> N
         state.scheduled_failure_count = 0
         state.scheduled_retry_until = 0.0
         state.scheduled_done_key = None
+
+
+def _sync_periodic_slot_state(state: HudFootprintsClaimState, slot_key: str) -> None:
+    if state.periodic_active_slot_key != slot_key:
+        state.periodic_active_slot_key = slot_key
+        state.periodic_failure_count = 0
+        state.periodic_retry_until = 0.0
+
+
+def _ensure_periodic_first_due_at(state: HudFootprintsClaimState, cur_dt: datetime) -> datetime:
+    if state.periodic_first_due_at is None:
+        anchor = server_now(state.periodic_started_at) if state.periodic_started_at is not None else cur_dt
+        state.periodic_first_due_at = periodic_next_slot_after(
+            anchor,
+            state.normalized_periodic_interval_minutes,
+            inclusive=True,
+        )
+    return state.periodic_first_due_at
 
 
 class _LogRuntime(Protocol):
@@ -2313,6 +2617,42 @@ def warn_if_invalid_scheduled_footprints_time(
     return (hour, minute)
 
 
+def _is_periodic_footprints_claim_due(
+    state: HudFootprintsClaimState,
+    *,
+    now_fn: Callable[[], float] = wall_time.monotonic,
+    server_now_fn: Callable[[], datetime] = server_now,
+    account_key: str | None = None,
+    state_root: Path | None = None,
+) -> bool:
+    cur_dt = server_now(server_now_fn())
+    day_key = server_day_key(cur_dt)
+    first_due = _ensure_periodic_first_due_at(state, cur_dt)
+    slot_dt = periodic_latest_slot_at(cur_dt, state.normalized_periodic_interval_minutes)
+    if slot_dt < first_due:
+        return False
+    slot_key = format_periodic_slot_key(slot_dt)
+    _sync_periodic_slot_state(state, slot_key)
+    max_retries = max(1, int(state.scheduled_max_retries))
+    if state.periodic_failure_count >= max_retries:
+        return False
+    if float(now_fn()) < state.periodic_retry_until:
+        return False
+    if state.periodic_done_slot is not None and state.periodic_done_slot[1] >= slot_key:
+        if account_key is None or normalize_footprints_account_key(account_key) == state.periodic_done_slot[0]:
+            return False
+    already_done, resolved_acct, persisted_slot = _check_persisted_periodic_claim(
+        day_key=day_key,
+        slot_key=slot_key,
+        account_key=account_key,
+        root=state_root,
+    )
+    if already_done:
+        state.periodic_done_slot = (resolved_acct, persisted_slot or slot_key)
+        return False
+    return True
+
+
 def is_scheduled_footprints_claim_due(
     state: HudFootprintsClaimState,
     *,
@@ -2321,7 +2661,15 @@ def is_scheduled_footprints_claim_due(
     account_key: str | None = None,
     state_root: Path | None = None,
 ) -> bool:
-    """Fast patrol-loop check: return True only when a scheduled Footprints claim should execute now."""
+    """Fast patrol-loop check: return True only when a scheduled or periodic Footprints claim should execute now."""
+    if state.is_periodic_mode:
+        return _is_periodic_footprints_claim_due(
+            state,
+            now_fn=now_fn,
+            server_now_fn=server_now_fn,
+            account_key=account_key,
+            state_root=state_root,
+        )
     if not state.is_scheduled_mode:
         return False
     cur_dt = server_now(server_now_fn())
@@ -2480,6 +2828,64 @@ def _close_footprints_to_main_hud(runtime: _HudClaimRuntime) -> bool:
     return False
 
 
+def _open_and_claim_batch_footprints(
+    runtime: _HudClaimRuntime,
+    frame: Frame,
+    vision: CollectionAssistVision,
+    state: HudFootprintsClaimState,
+    *,
+    entry_pt: tuple[int, int] | None,
+    adapter: _ReleaseAdapter | None,
+) -> tuple[Literal["ok", "open_failed", "close_failed", "stopped"], int, int, bool]:
+    """Open Footprints, claim all permanent/daily rewards, and verify return to the main HUD."""
+    if adapter is not None:
+        try:
+            adapter.release()
+        except Exception:
+            pass
+
+    state.attempts += 1
+    opened = False
+    use_bg = bool(runtime._use_background_input())
+    if not use_bg:
+        runtime.press_key(ord("L"), post_delay=0.9)
+        opened = (
+            runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0)
+            is not None
+        )
+    if not opened and not runtime.stopped:
+        click_pt = entry_pt if entry_pt is not None else _find_hud_footprints_entry(runtime, frame)
+        if click_pt is not None:
+            runtime.click(click_pt[0], click_pt[1], post_delay=1.0)
+            opened = (
+                runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
+                is not None
+            )
+
+    if not opened:
+        returned = _close_footprints_to_main_hud(runtime) if not runtime.stopped else False
+        if runtime.stopped:
+            return ("stopped", 0, 0, False)
+        return ("open_failed", 0, 0, returned)
+
+    claimed_perm, claimed_daily = claim_footprints_current_page(
+        runtime,
+        vision.badge_template,
+        resident_mode=False,
+    )
+    state.total_claimed_perm += claimed_perm
+    state.total_claimed_daily += claimed_daily
+    if runtime.stopped:
+        return ("stopped", claimed_perm, claimed_daily, False)
+
+    returned = _close_footprints_to_main_hud(runtime)
+    if runtime.stopped:
+        return ("stopped", claimed_perm, claimed_daily, False)
+    if not returned:
+        return ("close_failed", claimed_perm, claimed_daily, False)
+    return ("ok", claimed_perm, claimed_daily, True)
+
+
 def maybe_claim_hud_footprints(
     runtime: _HudClaimRuntime,
     frame: Frame | None,
@@ -2497,16 +2903,193 @@ def maybe_claim_hud_footprints(
 ) -> HudFootprintsClaimResult:
     """Check and claim 「络米足迹」 rewards at a safe idle boundary.
 
-    Supports two strategies via `state.mode`:
+    Supports three strategies via `state.mode`:
     - `'realtime'` (default): Zero-OCR pre-screen on the top-right HUD gift badge; opens and
       claims whenever a badge appears, with anti-loop cooldowns.
     - `'scheduled'`: Batch-claims once per 06:00-reset UTC+8 game day after `state.scheduled_time`
       (default `05:50`), persisted per account in `account_state.json`. Opens Footprints directly
       when due even if the orange badge was transiently missed, and distinguishes clean completion
       (including confirmed 0 claimable rewards) from open/close failures with bounded retries.
+    - `'periodic'`: Aligns to natural UTC+8 hourly (`60`m) or half-hourly (`30`m) boundaries plus
+      a `05:50` pre-reset final catch-up slot. Skips opening Footprints when `badge_template` is
+      available and no gift badge is visible, coalesces multiple missed boundaries into a single
+      run, and persists the latest processed slot per account in `account_state.json`.
     """
     if runtime.stopped or vision is None or not vision.ready or frame is None:
         return HudFootprintsClaimResult(triggered=False, reason="not_ready")
+
+    if state.is_periodic_mode:
+        cur_dt = server_now(server_now_fn())
+        day_key = server_day_key(cur_dt)
+        interval_minutes = state.normalized_periodic_interval_minutes
+        first_due = _ensure_periodic_first_due_at(state, cur_dt)
+        slot_dt = periodic_latest_slot_at(cur_dt, interval_minutes)
+        if slot_dt < first_due:
+            return HudFootprintsClaimResult(triggered=False, reason="not_due")
+
+        slot_key = format_periodic_slot_key(slot_dt)
+        slot_label = format_footprints_claim_time(slot_dt.hour, slot_dt.minute)
+        slot_desc = (
+            f"日切前补领窗口（{slot_label}）"
+            if is_periodic_pre_reset_slot(slot_dt)
+            else f"周期领取时间（{slot_label}）"
+        )
+        _sync_periodic_slot_state(state, slot_key)
+
+        if account_key is not None:
+            norm_acct = normalize_footprints_account_key(account_key)
+            if (
+                state.periodic_done_slot is not None
+                and state.periodic_done_slot[0] == norm_acct
+                and state.periodic_done_slot[1] >= slot_key
+            ):
+                return HudFootprintsClaimResult(triggered=False, reason="already_claimed_slot")
+
+        already_done, resolved_acct, persisted_slot = _check_persisted_periodic_claim(
+            day_key=day_key,
+            slot_key=slot_key,
+            account_key=account_key,
+            root=state_root,
+        )
+        if already_done:
+            state.periodic_done_slot = (resolved_acct, persisted_slot or slot_key)
+            return HudFootprintsClaimResult(triggered=False, reason="already_claimed_slot")
+
+        max_retries = max(1, int(state.scheduled_max_retries))
+        if state.periodic_failure_count >= max_retries:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_exhausted")
+
+        now = float(now_fn())
+        if now < state.periodic_retry_until:
+            return HudFootprintsClaimResult(triggered=False, reason="retry_cooldown")
+
+        entry_pt = find_hud_footprints_badge(runtime, frame, vision.badge_template)
+        if vision.badge_template is not None and entry_pt is None:
+            persisted_acct = record_periodic_footprints_claimed(
+                slot_key=slot_key,
+                day_key=day_key,
+                account_key=account_key,
+                interval_minutes=interval_minutes,
+                claimed_perm=0,
+                claimed_daily=0,
+                status="no_badge",
+                root=state_root,
+                server_now_fn=server_now_fn,
+            )
+            state.periodic_done_slot = (persisted_acct, slot_key)
+            state.periodic_failure_count = 0
+            state.periodic_retry_until = 0.0
+            runtime.log(
+                f"已到达{slot_desc}，右上角「络米足迹」无礼物角标，已跳过本周期并等待下次周期边界。",
+                detail=True,
+            )
+            return HudFootprintsClaimResult(
+                triggered=False,
+                returned_to_hud=True,
+                reason="no_badge",
+            )
+
+        outcome, claimed_perm, claimed_daily, returned = _open_and_claim_batch_footprints(
+            runtime,
+            frame,
+            vision,
+            state,
+            entry_pt=entry_pt,
+            adapter=adapter,
+        )
+        if outcome == "stopped":
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
+            )
+        if outcome == "open_failed":
+            state.periodic_failure_count += 1
+            state.periodic_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.periodic_failure_count >= max_retries:
+                runtime.log(
+                    f"已到达{slot_desc}，但连续 {state.periodic_failure_count} 次未能打开「络米足迹」，"
+                    "本周期暂不再重试，将在下次周期边界恢复。"
+                )
+            else:
+                runtime.log(
+                    f"已到达{slot_desc}但未能打开「络米足迹」"
+                    f"（第 {state.periodic_failure_count}/{max_retries} 次），将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                returned_to_hud=returned,
+                reason="open_failed",
+            )
+        if outcome == "close_failed":
+            state.periodic_failure_count += 1
+            state.periodic_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
+            if state.periodic_failure_count >= max_retries:
+                runtime.log(
+                    f"周期领取「络米足迹」（{slot_label}）后未能确认返回主界面（已重试 {state.periodic_failure_count} 次），"
+                    "未标记本周期完成，暂不再重试。"
+                )
+            else:
+                runtime.log(
+                    f"周期领取「络米足迹」（{slot_label}）后未能确认返回主界面"
+                    f"（第 {state.periodic_failure_count}/{max_retries} 次），暂不标记本周期完成，将在冷却后重试。",
+                    detail=True,
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="close_failed",
+            )
+
+        total = claimed_perm + claimed_daily
+        persisted_acct = record_periodic_footprints_claimed(
+            slot_key=slot_key,
+            day_key=day_key,
+            account_key=account_key,
+            interval_minutes=interval_minutes,
+            claimed_perm=claimed_perm,
+            claimed_daily=claimed_daily,
+            status="done",
+            root=state_root,
+            server_now_fn=server_now_fn,
+        )
+        state.periodic_done_slot = (persisted_acct, slot_key)
+        state.periodic_failure_count = 0
+        state.periodic_retry_until = 0.0
+
+        if total > 0:
+            if claimed_daily > 0:
+                runtime.log(
+                    f"已到达{slot_desc}，集中领取「络米足迹」{total} 项奖励"
+                    f"（常驻 {claimed_perm}，每日 {claimed_daily}），本周期已完成，继续钓鱼。"
+                )
+            else:
+                runtime.log(
+                    f"已到达{slot_desc}，集中领取「络米足迹」{total} 项奖励，本周期已完成，继续钓鱼。"
+                )
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=True,
+                reason="claimed",
+            )
+
+        runtime.log(
+            f"已到达{slot_desc}，检查「络米足迹」后当前无可领奖励，本周期不再重复打开，继续钓鱼。"
+        )
+        return HudFootprintsClaimResult(
+            triggered=True,
+            claimed_perm=0,
+            claimed_daily=0,
+            returned_to_hud=True,
+            reason="nothing_claimed",
+        )
 
     if state.is_scheduled_mode:
         hour, minute = warn_if_invalid_scheduled_footprints_time(runtime, state)
@@ -2542,34 +3125,23 @@ def maybe_claim_hud_footprints(
             return HudFootprintsClaimResult(triggered=False, reason="retry_cooldown")
 
         entry_pt = find_hud_footprints_badge(runtime, frame, vision.badge_template)
-        if adapter is not None:
-            try:
-                adapter.release()
-            except Exception:
-                pass
-
-        state.attempts += 1
-        opened = False
-        use_bg = bool(runtime._use_background_input())
-        if not use_bg:
-            runtime.press_key(ord("L"), post_delay=0.9)
-            opened = (
-                runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.0)
-                is not None
+        outcome, claimed_perm, claimed_daily, returned = _open_and_claim_batch_footprints(
+            runtime,
+            frame,
+            vision,
+            state,
+            entry_pt=entry_pt,
+            adapter=adapter,
+        )
+        if outcome == "stopped":
+            return HudFootprintsClaimResult(
+                triggered=True,
+                claimed_perm=claimed_perm,
+                claimed_daily=claimed_daily,
+                returned_to_hud=False,
+                reason="stopped",
             )
-        if not opened and not runtime.stopped:
-            click_pt = entry_pt if entry_pt is not None else _find_hud_footprints_entry(runtime, frame)
-            if click_pt is not None:
-                runtime.click(click_pt[0], click_pt[1], post_delay=1.0)
-                opened = (
-                    runtime.wait_for_text(FOOTPRINTS_HEADER_KEYWORDS, roi=FOOTPRINTS_HEADER_ROI, timeout=2.5)
-                    is not None
-                )
-
-        if not opened:
-            returned = _close_footprints_to_main_hud(runtime) if not runtime.stopped else False
-            if runtime.stopped:
-                return HudFootprintsClaimResult(triggered=True, returned_to_hud=False, reason="stopped")
+        if outcome == "open_failed":
             state.scheduled_failure_count += 1
             state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
             if state.scheduled_failure_count >= max_retries:
@@ -2588,35 +3160,7 @@ def maybe_claim_hud_footprints(
                 returned_to_hud=returned,
                 reason="open_failed",
             )
-
-        claimed_perm, claimed_daily = claim_footprints_current_page(
-            runtime,
-            vision.badge_template,
-            resident_mode=False,
-        )
-        total = claimed_perm + claimed_daily
-        state.total_claimed_perm += claimed_perm
-        state.total_claimed_daily += claimed_daily
-        if runtime.stopped:
-            return HudFootprintsClaimResult(
-                triggered=True,
-                claimed_perm=claimed_perm,
-                claimed_daily=claimed_daily,
-                returned_to_hud=False,
-                reason="stopped",
-            )
-
-        returned = _close_footprints_to_main_hud(runtime)
-        if runtime.stopped:
-            return HudFootprintsClaimResult(
-                triggered=True,
-                claimed_perm=claimed_perm,
-                claimed_daily=claimed_daily,
-                returned_to_hud=False,
-                reason="stopped",
-            )
-
-        if not returned:
+        if outcome == "close_failed":
             state.scheduled_failure_count += 1
             state.scheduled_retry_until = float(now_fn()) + float(state.scheduled_retry_cooldown_s)
             if state.scheduled_failure_count >= max_retries:
@@ -2638,6 +3182,7 @@ def maybe_claim_hud_footprints(
                 reason="close_failed",
             )
 
+        total = claimed_perm + claimed_daily
         persisted_acct = record_scheduled_footprints_claimed(
             day_key=day_key,
             account_key=account_key,

@@ -1,93 +1,22 @@
+import { reportLanguage } from '@/services/reportPreview';
 import { command } from '@/services/hostClient';
-import { automaticWeixin, currentWeixin, handleWeixinResult } from '@/utils/weixinSession';
-import { invoke } from '@tauri-apps/api/core';
+import { currentWeixin, trackWeixinDelivery } from '@/utils/weixinSession';
 import { useAppStore } from '@/stores/appStore';
-import type { ChannelDeliveryResult, DeliverySource } from '@/stores/types';
-import type { ExternalNotificationConfig, ExternalNotificationDeliverySettings } from '@/types/config';
+import type { ExternalNotificationConfig } from '@/types/config';
+import { duplicateChannelIds } from '@/notifications/channel';
 import { withFieldDefaults } from '@/utils/notificationConfig';
-import type { NotificationReport } from '@/utils/notificationReport';
-import { escapeQqLine, renderQqMarkdown } from '@/utils/notificationRenderers';
-import { notificationSecrets, sanitizeNotificationText } from '@/utils/notificationText';
-import i18n from '@/i18n';
 import { loggers } from '@/utils/logger';
-import { normalizeDeliveryResult, type LegacyChannelResult } from '@/utils/notificationDeliveryHistory';
+import { receiptFor, type ChannelReply } from '@/notifications/receipts';
+import { channelKey } from '@/notifications/delivery';
 import { isChannelLocked } from '@/utils/lockedSecrets';
-
-async function deliver(
-  configs: { id: string; type: string }[],
-  source: DeliverySource,
-  send: () => Promise<(ChannelDeliveryResult | LegacyChannelResult)[]>,
-): Promise<boolean> {
-  if (!configs.length) return false;
-  const generation = useAppStore.getState().beginNotificationDispatch(configs.map(({ id }) => id), source);
-  let results: ChannelDeliveryResult[];
-  try {
-    results = (await send()).map(normalizeDeliveryResult);
-  } catch {
-    // The IPC response may have been lost after the backend started sending.
-    results = configs.map(({ id, type }) => normalizeDeliveryResult({ id, type, success: false }));
-  }
-  results.forEach(handleWeixinResult);
-  if (results.some(result => !result.success && !(result.type === 'clawbotLive' && result.safeErrorCode === 'weixin_candidate'))) {
-    loggers.app.warn(i18n.t('notificationReport.reportDispatchError'));
-  }
-  useAppStore.getState().finishNotificationDispatch(generation, results, source);
-  return results.some(({ success }) => success);
-}
-
-type DeliveryContext =
-  | { report: NotificationReport; delivery: ExternalNotificationDeliverySettings; weixinId?: string }
-  | { multilineContent: true };
-
-function reportRecipient(source: DeliverySource, context?: DeliveryContext) {
-  // Shopping reminders also use the run source, but have no verified report recipient.
-  if (source !== 'run' || !context || !('report' in context) || !context.weixinId) return null;
-  const current = automaticWeixin();
-  return current?.id === context.weixinId ? current : null;
-}
-
-function formatMarkdown(
-  configs: ExternalNotificationConfig[], title: string, content: string, context?: DeliveryContext,
-) {
-  if (context && 'report' in context) return renderQqMarkdown(context.report, context.delivery);
-  const secrets = notificationSecrets(configs);
-  const lines = context?.multilineContent ? [title, ...content.split(/\r?\n/)] : [title, content];
-  return lines.map(line => escapeQqLine(sanitizeNotificationText(line, 256, secrets))).join('\n');
-}
-
-export function dispatchExternalNotification(
-  configs: ExternalNotificationConfig[],
-  title: string,
-  content: string,
-  source: DeliverySource = 'run',
-  context?: DeliveryContext,
-): Promise<boolean> {
-  const state = useAppStore.getState();
-  const storeConfigs = state.externalNotification?.configs;
-  const enabledConfigs = configs.filter((config, index) => {
-    const storeIdx = storeConfigs ? storeConfigs.indexOf(config) : index;
-    return (
-      config.enabled !== false &&
-      !isChannelLocked(state.lockedSecrets, config.id, storeIdx >= 0 ? storeIdx : index)
-    );
-  });
-  const wx = reportRecipient(source, context);
-  return deliver(wx ? [...enabledConfigs, wx] : enabledConfigs, source, () => {
-    let markdown: string | undefined;
-    const channels = enabledConfigs.map((raw) => {
-      const config = withFieldDefaults(raw);
-      if (config.type !== 'qqBot' || config.format !== 'markdown') return config;
-      markdown ??= formatMarkdown(configs, title, content, context);
-      return { ...config, qqMarkdown: markdown };
-    });
-    return invoke<ChannelDeliveryResult[]>('send_external_notifications_v2', { configs: wx ? [...channels, wx] : channels, title, content });
-  });
-}
 
 export function testExternalNotification(config: ExternalNotificationConfig, locale?: string) {
   const state = useAppStore.getState();
   const idx = state.externalNotification?.configs?.indexOf(config) ?? -1;
-  if (isChannelLocked(state.lockedSecrets, config.id, idx >= 0 ? idx : undefined)) {
+  // A click queued before a draft replacement must not start a test of the old object.
+  if ((state.externalNotification && idx < 0) ||
+      duplicateChannelIds(state.externalNotification?.configs ?? []).has(config.id) ||
+      isChannelLocked(state.lockedSecrets, config.id, idx >= 0 ? idx : undefined)) {
     return Promise.resolve();
   }
   return testChannel(withFieldDefaults(config), locale);
@@ -98,9 +27,34 @@ export function testWeixinNotification(id: string, locale?: string) {
   if (config?.id === id) return testChannel(config, locale);
 }
 
+const TEST_CLICK_WINDOW_MS = 750;
+
 async function testChannel(config: { id: string; type: string }, locale?: string) {
-  if (useAppStore.getState().notificationDeliveryHistory.pendingTests.has(config.id)) return;
-  return deliver([config], 'test', async () => [
-    await command<ChannelDeliveryResult>('test_external_notification_v2', '/notifications/test', { config, locale }),
-  ]);
+  const attempt = useAppStore.getState().notificationDeliveryHistory.manual.get(channelKey(config));
+  if (attempt && (!attempt.result || performance.now() - attempt.started < TEST_CLICK_WINDOW_MS)) return;
+  const target = { id: config.id, type: config.type };
+  const handleWeixinResult = trackWeixinDelivery();
+  const generation = useAppStore.getState().beginNotificationDispatch([target], 'test');
+  let reply: ChannelReply | null;
+  try {
+    reply = await command<ChannelReply>(
+      'test_external_notification_v2', '/notifications/test', { config, locale: reportLanguage(locale) },
+    );
+  } catch {
+    // A lost reply cannot tell us whether the host already sent the test.
+    reply = null;
+  }
+  const result = receiptFor(target, reply);
+  const state = useAppStore.getState();
+  if (state.notificationDeliveryHistory.manual.get(channelKey(target))?.generation === generation) {
+    handleWeixinResult(result);
+  }
+  if (!result.success && !(result.type === 'clawbotLive' && result.safeErrorCode === 'weixin_candidate')) {
+    // Keep the existing diagnostic counters without exposing IDs or raw host strings.
+    const counts = { accepted: 0, failed: 0, partial: 0, unknown: 0, not_attempted: 0 };
+    counts[result.status] = 1;
+    loggers.app.warn('notification_batch', counts);
+  }
+  state.finishNotificationDispatch(generation, [result], 'test');
+  return result.success;
 }

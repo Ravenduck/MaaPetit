@@ -1,18 +1,23 @@
+import { SearchInput } from '@/components/ui/SearchInput';
+import { DisclosureChevron } from '@/components/ui/Disclosure';
+import { SegmentedButton } from '../ui/Segmented';
+import { PageFrame, PageHeader } from '@/components/ui/PageFrame';
 import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react';
-import { ArrowLeft, Check, Grid2X2, List, Search, X } from 'lucide-react';
+import { ArrowLeft, Grid2X2, List, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import clsx from 'clsx';
 import { ModalPortal, useModalFocusTrap } from '../ui/Modal';
-import { MobileNavTrigger } from '../shell/MobileNavTrigger';
+import { CollectIcon } from './CollectIcon';
+import { ProgressSummary } from '../ui/StatusBadge';
 import { HandbookItemIcon } from './HandbookItemIcon';
 
 export type HandbookLayout = 'grid' | 'list';
 export type ProgressFilter = 'all' | 'missing' | 'owned';
 
 export const handbookControl =
-  'rounded-[8px] border border-border bg-bg-elevated px-3 py-1.5 text-[13px] text-text-primary hover:border-border-strong transition-colors';
+  'rounded-md border border-border bg-bg-elevated px-3 py-1.5 text-reading text-text-primary hover:border-border-strong transition-colors';
 export const handbookSelected =
-  'border-accent! bg-accent/15! text-text-primary font-semibold ring-1 ring-accent/35';
+  'border-transparent! bg-[var(--mp-selected-bg)]! text-choice font-semibold';
 export const handbookGrid = 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4';
 
 export function WorkbenchBackPill({
@@ -40,7 +45,7 @@ export function WorkbenchNavigationBack({ onBack }: { onBack: () => void }) {
       onClick={onBack}
       className={clsx(handbookControl, 'inline-flex shrink-0 items-center gap-1.5 px-2')}
       aria-label={label}
-      title={label}
+      data-mp-tooltip={label}
     >
       <ArrowLeft className="h-4 w-4" />
       <span className="hidden sm:inline">{label}</span>
@@ -53,26 +58,36 @@ export function HandbookProgressPill({
   current,
   total,
   tone = 'accent',
+  onClick,
+  expanded,
 }: {
   label: string;
   current: number;
   total: number;
   tone?: 'accent' | 'ok';
+  /** 传入时渲染成按钮（例如点开收集明细），expanded 表示明细是否展开 */
+  onClick?: () => void;
+  expanded?: boolean;
 }) {
-  const pct = Math.min(100, Math.round((current / Math.max(1, total)) * 100));
+  const summary = (
+    <ProgressSummary
+      label={label}
+      current={current}
+      total={total}
+      tone={tone === 'ok' || current >= total ? 'success' : 'accent'}
+    />
+  );
+  if (!onClick) return summary;
   return (
-    <div className="mp-dex-prog" aria-label={`${label} ${current}/${total}`}>
-      <span className="hidden md:inline">{label}</span>
-      <span className="text-text-primary">
-        {current} / {total}
-      </span>
-      <span className="mp-dex-prog-bar hidden md:inline-block" aria-hidden="true">
-        <span
-          className={clsx('mp-dex-prog-fill', (tone === 'ok' || pct === 100) && 'ok')}
-          style={{ width: `${pct}%` }}
-        />
-      </span>
-    </div>
+    <button
+      type="button"
+      className="mp-btn mp-btn-sm mp-btn-ghost"
+      aria-expanded={expanded}
+      onClick={onClick}
+    >
+      {summary}
+      <DisclosureChevron expanded={Boolean(expanded)} />
+    </button>
   );
 }
 
@@ -85,8 +100,9 @@ export function HandbookModal({
   children,
   saveFailed,
   variant = 'modal',
-  headerLeft,
-  headerExtra,
+  navigation,
+  context,
+  actions,
   backBanner,
   noBodyPadding = false,
 }: {
@@ -98,8 +114,9 @@ export function HandbookModal({
   children: ReactNode;
   saveFailed?: boolean;
   variant?: 'modal' | 'page';
-  headerLeft?: ReactNode;
-  headerExtra?: ReactNode;
+  navigation?: ReactNode;
+  context?: ReactNode;
+  actions?: ReactNode;
   backBanner?: ReactNode;
   noBodyPadding?: boolean;
 }) {
@@ -117,26 +134,14 @@ export function HandbookModal({
 
   if (isPage) {
     return (
-      <div className="flex-1 min-h-0 flex flex-col bg-bg-canvas text-text-primary overflow-hidden">
-        <header className="mp-page-header">
-          <div className="mp-page-header-left">
-            <MobileNavTrigger />
-            {backBanner && <span className="hidden md:inline-flex shrink-0">{backBanner}</span>}
-            {headerLeft ? (
-              headerLeft
-            ) : (
-              <h1 id={titleId} className="mp-page-title">
-                {title}
-              </h1>
-            )}
-          </div>
-          {headerExtra && <div className="mp-page-header-right">{headerExtra}</div>}
-        </header>
-        {backBanner && (
-          <div className="md:hidden shrink-0 h-[34px] px-3 border-b border-[var(--mp-selected-border)] bg-[var(--mp-accent-soft)] flex items-center">
-            {backBanner}
-          </div>
-        )}
+      <PageFrame>
+        <PageHeader
+          title={title}
+          backBanner={backBanner}
+          navigation={navigation}
+          context={context}
+          actions={actions}
+        />
         {saveFailed && (
           <p
             role="alert"
@@ -147,13 +152,13 @@ export function HandbookModal({
         )}
         <div
           className={clsx(
-            'flex-1 min-h-0 flex flex-col',
-            noBodyPadding ? 'overflow-hidden' : 'overflow-y-auto px-3 py-3 md:px-6 md:py-5',
+            'grow shrink-0 flex flex-col',
+            !noBodyPadding && 'px-3 py-3 md:px-6 md:py-5',
           )}
         >
           {children}
         </div>
-      </div>
+      </PageFrame>
     );
   }
 
@@ -168,6 +173,7 @@ export function HandbookModal({
         <div
           ref={dialog}
           role="dialog"
+          data-mp-expand=""
           aria-modal="true"
           aria-labelledby={titleId}
           tabIndex={-1}
@@ -176,7 +182,7 @@ export function HandbookModal({
           <header className="flex items-center justify-between gap-3 border-b border-border p-4 sm:px-6">
             <div className="flex min-w-0 items-center gap-3">
               {navigationBack && <WorkbenchNavigationBack onBack={navigationBack} />}
-              <h2 id={titleId} className="min-w-0 text-lg font-bold">
+              <h2 id={titleId} className="min-w-0 text-choice text-title font-semibold">
                 {title}
               </h2>
             </div>
@@ -226,6 +232,21 @@ export function HandbookBack({ onBack }: { onBack: () => void }) {
   );
 }
 
+/** Keep filter groups on one line and use the shared mouse-wheel handler. */
+export function HandbookFilterRow({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <div
+      data-tab-wheel-scroll="true"
+      className={clsx(
+        'flex min-w-0 items-center gap-1.5 overflow-x-auto overflow-y-hidden overscroll-x-contain whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden [&>*]:shrink-0',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function HandbookSearch({
   value,
   onChange,
@@ -240,22 +261,12 @@ export function HandbookSearch({
   const { t } = useTranslation();
   const label = placeholder ?? t('handbook.search');
   return (
-    <div
-      className={clsx(
-        'relative flex items-center h-8 min-w-[180px] flex-1 max-w-[280px] rounded-[8px] border border-border bg-bg-elevated px-2.5 gap-2 focus-within:border-accent transition-colors',
-        className,
-      )}
-    >
-      <Search className="w-3.5 h-3.5 text-text-muted shrink-0 pointer-events-none" aria-hidden="true" />
-      <input
-        type="search"
-        aria-label={label}
-        placeholder={label}
-        className="w-full min-w-0 bg-transparent text-[13px] text-text-primary placeholder:text-text-secondary placeholder:opacity-100 focus:outline-none"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
-    </div>
+    <SearchInput
+      value={value}
+      onChange={onChange}
+      placeholder={label}
+      className={clsx('min-w-[180px] flex-1 max-w-[280px]', className)}
+    />
   );
 }
 
@@ -275,71 +286,63 @@ export function HandbookChoice<T extends string>({
   return (
     <div ref={ref} role="group" aria-label={label} className="mp-segmented">
       {options.map((option) => (
-        <button
+        <SegmentedButton
           key={option.id}
-          type="button"
-          aria-pressed={option.id === value}
           onClick={() => onChange(option.id)}
-          className={clsx('mp-segmented-item', option.id === value && 'is-active')}
+          active={option.id === value}
         >
           {option.label}
-        </button>
+        </SegmentedButton>
       ))}
     </div>
   );
 }
 
+/**
+ * 网格/列表切换，只显示图标。别的视图（星海的地图、生物的游戏图鉴）用 `leading` 放在前面或
+ * `children` 放在后面，也只放图标（`HandbookViewButton`）。
+ */
 export function HandbookLayoutToggle({
   value,
   onChange,
+  leading,
+  children,
 }: {
-  value: HandbookLayout;
+  value: HandbookLayout | null;
+  leading?: ReactNode;
+  children?: ReactNode;
   onChange: (layout: HandbookLayout) => void;
 }) {
   const { t } = useTranslation();
   return (
     <div role="group" aria-label={t('handbook.layout')} className="mp-segmented">
+      {leading}
       {(
         [
           ['grid', Grid2X2],
           ['list', List],
         ] as const
       ).map(([mode, Icon]) => (
-        <button
-          key={mode}
-          type="button"
-          aria-label={t(`handbook.${mode}`)}
-          aria-pressed={value === mode}
-          className={clsx('mp-segmented-item !px-2', value === mode && 'is-active')}
-          onClick={() => onChange(mode)}
-        >
+        <HandbookViewButton key={mode} label={t(`handbook.${mode}`)} active={value === mode} onClick={() => onChange(mode)}>
           <Icon size={14} />
-        </button>
+        </HandbookViewButton>
       ))}
+      {children}
     </div>
   );
 }
 
-export function HandbookMark({
-  checked,
-  label,
-  onToggle,
-}: {
-  checked: boolean;
+/** 视图切换里的一个只有图标的按钮，名字放在无障碍标签和悬停提示里 */
+export function HandbookViewButton({ label, active, onClick, children }: {
   label: string;
-  onToggle: () => void;
+  active: boolean;
+  onClick: () => void;
+  children: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      aria-pressed={checked}
-      onClick={onToggle}
-      title={label}
-      aria-label={label}
-      className={clsx('mp-dex-check', checked && 'on')}
-    >
-      <Check size={14} strokeWidth={2.5} />
-    </button>
+    <SegmentedButton aria-label={label} data-mp-tooltip={label} active={active} className="!px-2" onClick={onClick}>
+      {children}
+    </SegmentedButton>
   );
 }
 
@@ -360,24 +363,29 @@ export function HandbookCard({
   onOpen: () => void;
   mark?: { checked: boolean; label: string; onToggle: () => void };
 }) {
+  const iconBox = clsx(
+    'shrink-0 grid place-items-center rounded-md bg-bg-panel border border-border/60 overflow-hidden',
+    layout === 'grid' ? 'w-12 h-12' : 'w-10 h-10',
+  );
+  const iconImage = <HandbookItemIcon name={icon} size={layout === 'grid' ? 42 : 34} rounded />;
   return (
-    <article className="relative min-w-0 rounded-[8px] border border-border bg-bg-elevated shadow-[var(--mp-card-shadow)] hover:border-border-strong transition-colors">
+    <article className="relative min-w-0 mp-surface hover:border-border-strong transition-colors flex items-center">
+      {/* 有收集状态的卡片：图标亮着是已收集，点图标切换 */}
+      {mark && (
+        <CollectIcon {...mark} className={clsx(iconBox, 'ml-3.5')}>
+          {iconImage}
+        </CollectIcon>
+      )}
       <button
         type="button"
         onClick={onOpen}
         className={clsx(
-          'flex w-full min-w-0 items-center gap-3 rounded-[8px] text-left',
-          layout === 'grid' ? 'p-3.5 pr-11' : 'px-3.5 py-2.5 pr-12',
+          'flex w-full min-w-0 items-center gap-3 rounded-md text-left',
+          layout === 'grid' ? 'p-3.5' : 'px-3.5 py-2.5',
+          mark && '!pl-3',
         )}
       >
-        <span
-          className={clsx(
-            'shrink-0 grid place-items-center rounded-[8px] bg-bg-panel border border-border/60 overflow-hidden',
-            layout === 'grid' ? 'w-12 h-12' : 'w-10 h-10',
-          )}
-        >
-          <HandbookItemIcon name={icon} size={layout === 'grid' ? 42 : 34} rounded />
-        </span>
+        {!mark && <span className={iconBox}>{iconImage}</span>}
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span className="break-words text-sm font-semibold text-text-primary leading-5">
@@ -394,11 +402,6 @@ export function HandbookCard({
           )}
         </span>
       </button>
-      {mark && (
-        <div className="absolute right-3 top-3">
-          <HandbookMark {...mark} />
-        </div>
-      )}
     </article>
   );
 }
@@ -415,7 +418,7 @@ export function HandbookSection({
   return (
     <section
       id={id}
-      className="min-w-0 space-y-3 rounded-[8px] border border-border bg-bg-elevated p-4"
+      className="min-w-0 space-y-3 mp-surface p-4"
     >
       <h3 className="text-sm font-semibold text-text-primary">{title}</h3>
       {children}
@@ -439,7 +442,7 @@ export function HandbookHero({
   return (
     <section
       className={clsx(
-        'flex flex-wrap items-center gap-4 rounded-[8px] border border-border bg-bg-elevated p-4',
+        'flex flex-wrap items-center gap-4 mp-surface p-4',
         {
           accent: 'border-border',
           success: 'border-success/35',
@@ -477,7 +480,7 @@ export function HandbookLink({
   const className = clsx(
     handbookControl,
     'inline-flex min-w-0 max-w-full items-center gap-2 [overflow-wrap:anywhere] text-left',
-    active && 'border-accent bg-[var(--mp-accent-soft)]',
+    active && handbookSelected,
   );
   return onClick ? (
     <button type="button" className={className} onClick={onClick}>
